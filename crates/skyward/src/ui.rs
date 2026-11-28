@@ -169,17 +169,21 @@ fn normal_max(max: u32) -> Result<u32> {
         let cell: [u8; 4] = bytes.as_slice().try_into().map_err(|_| anyhow!("{} is not one cell", path.display()))?;
         Ok(u32::from_be_bytes(cell))
     };
-    let (normal, full) = NORMAL_MAX
-        .iter()
-        .find(|(normal, _)| node.join(normal).exists())
-        .with_context(|| format!("panel {name} gives its normal maximum as none of {NORMAL_MAX:?}"))?;
+    let Some((normal, full)) = NORMAL_MAX.iter().find(|(normal, _)| node.join(normal).exists()) else {
+        // Non-Xiaomi panels (e.g. Meizu BOE NT37290) do not define mi,* DT
+        // brightness properties; use the backlight device's max_brightness.
+        return Ok(max);
+    };
     let (normal, full) = (cell(normal)?, cell(full)?);
     ensure!(normal > 0 && normal <= full, "panel {name}: normal maximum {normal} out of {full}");
     Ok((f64::from(max) * f64::from(normal) / f64::from(full)).round() as u32)
 }
 
 /// Leave recovery for the chosen target.
-fn power(target: Target) -> Result<()> {
+fn power(target: Target, fastbootd_allowed: bool) -> Result<()> {
+    if target == Target::Fastboot && !fastbootd_allowed {
+        anyhow::bail!("userspace fastbootd is disabled on this device for hardware safety");
+    }
     skyward_sys::power(match target {
         Target::System => Power::System,
         Target::Recovery => Power::Recovery,
@@ -736,10 +740,11 @@ fn install_asked(programs: &[Service], app: &App, pending: Pending) -> Result<In
 
 /// Where a reboot rescue asked for goes: the target, and whether it is
 /// rescue again, which the recovery is told in misc.
-fn rescue_target(target: &str) -> (Target, bool) {
+fn rescue_target(target: &str, fastbootd_allowed: bool) -> (Target, bool) {
     match target {
         "bootloader" => (Target::Bootloader, false),
-        "fastboot" => (Target::Fastboot, false),
+        "fastboot" if fastbootd_allowed => (Target::Fastboot, false),
+        "fastboot" => (Target::Recovery, false),
         "recovery" => (Target::Recovery, false),
         "rescue" => (Target::Recovery, true),
         // As minadbd has it, anything else starts the system.
@@ -834,9 +839,9 @@ enum Incoming {
 /// the phone restarts into fastboot as from the reboot page; fastbootd asks
 /// for the recovery it runs in. A request that finds the recovery already
 /// where it asks to be, as when the keys left fastboot first, needs nothing.
-fn answer(request: Request, fastboot: bool) -> Vec<Effect> {
+fn answer(request: Request, fastboot: bool, fastbootd_allowed: bool) -> Vec<Effect> {
     match (request, fastboot) {
-        (Request::Fastboot, false) => vec![Effect::Reboot(Target::Fastboot)],
+        (Request::Fastboot, false) if fastbootd_allowed => vec![Effect::Reboot(Target::Fastboot)],
         (Request::Recovery, true) => vec![Effect::EnterRecovery],
         _ => Vec::new(),
     }
@@ -961,7 +966,8 @@ fn read_mounts(services: &[Service]) -> Result<Vec<skyward_ui::app::MountRow>> {
     let shown = skyward_vab::mounted_partitions(slot)?;
     let holders = skyward_block::mount::holders()?;
     let props = skyward_info::installed_props(slot)?;
-    let services: Vec<&Service> = services.iter().filter(|s| s.runs_on(&props)).collect();
+    let krel = std::fs::read_to_string("/proc/sys/kernel/osrelease").map(|s| s.trim().to_owned()).unwrap_or_default();
+    let services: Vec<&Service> = services.iter().filter(|s| s.runs_on(&props) && s.runs_on_kernel(&krel)).collect();
     let mut rows = Vec::new();
     for base in skyward_vab::slot_bases(slot)? {
         let point = skyward_vab::mount_point(&base);
@@ -1022,7 +1028,9 @@ fn detach(services: Vec<Service>) -> Detach {
     Box::new(move || {
         let slot = skyward_vab::current_slot()?.context("not an A/B phone")?;
         let mounted = skyward_vab::mounted_partitions(slot)?;
-        let busy = services::pin(&services, &mounted)?;
+        let krel = std::fs::read_to_string("/proc/sys/kernel/osrelease").map(|s| s.trim().to_owned()).unwrap_or_default();
+        let active: Vec<Service> = services.iter().filter(|s| s.runs_on_kernel(&krel)).cloned().collect();
+        let busy = services::pin(&active, &mounted)?;
         skyward_vab::release_partitions(slot, &busy)
     })
 }
@@ -1295,6 +1303,7 @@ impl<'a> Pages<'a> {
             | Work::SystemStopped => start,
         };
         let mut app = App::new(first, w, h, cfg.display.density as f32 / 160.0);
+        app.state.fastbootd_allowed = cfg.device.fastbootd;
         app.set_screen_corners(cfg.display.corner_radius as f32);
         // The settings kept from the starts before are back before the first
         // frame, and before file transfer starts with its switch and the time
@@ -1587,7 +1596,7 @@ impl<'a> Pages<'a> {
         let now = monotonic_ms();
         if self.leave_at.is_some_and(|at| now >= at) {
             self.leave_at = None;
-            power(self.leave)?;
+            power(self.leave, self.cfg.device.fastbootd)?;
         }
         if !self.touch_known && self.started.elapsed() >= TOUCH_WAIT {
             self.touch_known = true;
@@ -1921,7 +1930,7 @@ impl Pages<'_> {
                         self.installer.as_ref().context("rescue asked for erasing")?.wiped(false);
                     }
                 }
-                Told::Reboot(target) => self.rescue_leaves = Some(rescue_target(target)),
+                Told::Reboot(target) => self.rescue_leaves = Some(rescue_target(target, self.cfg.device.fastbootd)),
                 _ => {}
             }
             self.app.install(ev, now);
@@ -1962,7 +1971,7 @@ impl Pages<'_> {
                     if again {
                         bcb::write(&self.misc, &bcb::Bcb { command: "boot-rescue".into(), args: Vec::new() })?;
                     }
-                    power(target)?;
+                    power(target, self.cfg.device.fastbootd)?;
                 }
             }
         }
@@ -2196,7 +2205,7 @@ impl Pages<'_> {
                     }
                     self.switch_asked = false;
                     self.switched = true;
-                    power(Target::System)?;
+                    power(Target::System, self.cfg.device.fastbootd)?;
                 }
                 systems::Event::Failed(why) => {
                     skyward_sys::kmsg(&format!("work on the systems failed: {why}"))?;
@@ -2487,7 +2496,7 @@ impl Pages<'_> {
                 Incoming::Drive(drive) => self.app.set_usb_drive(drive),
                 Incoming::Asked(asked) => {
                     skyward_sys::kmsg(&format!("asked on the recovery socket: {asked:?}"))?;
-                    answer(asked, self.fastboot)
+                    answer(asked, self.fastboot, self.cfg.device.fastbootd)
                 }
                 Incoming::Input(Event::Touch(t, at)) => self.app.touch(t, &self.fonts, at),
                 Incoming::Input(Event::Key(k, true)) => self.app.key(k, now),
@@ -2513,7 +2522,7 @@ impl Pages<'_> {
             // still kept in misc asked.
             Effect::Reboot(target) => {
                 self.done_with_request()?;
-                power(target)?
+                power(target, cfg.device.fastbootd)?
             }
             Effect::Dismiss => self.done_with_request()?,
             Effect::FactoryReset => self.reset_asked(now)?,

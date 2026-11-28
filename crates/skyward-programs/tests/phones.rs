@@ -77,6 +77,7 @@ fn program(path: &str, libraries: &[&str], user: &str, groups: &[&str]) -> Servi
         registers: Vec::new(),
         ready_hardware_service: None,
         when: None,
+        kernel_prefix: None,
         user: Some(user.into()),
         groups: strings(groups),
         capabilities: Vec::new(),

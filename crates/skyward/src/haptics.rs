@@ -152,12 +152,13 @@ fn takes_periodic(dev: &RawDevice) -> bool {
 }
 
 /// The motor's resonant frequency in hertz, from the file the driver says
-/// it in, in tenths of a hertz.
+/// it in. Xiaomi's qcom-hv-haptics reports tenths of a hertz (e.g. "1724"),
+/// while standard Qualcomm/Meizu kernels report whole hertz (e.g. "179 Hz").
 fn resonance(file: &str) -> Result<f32> {
     let text = fs::read_to_string(file).with_context(|| format!("read {file}"))?;
-    let tenths: u32 = text.split_whitespace().next().and_then(|n| n.parse().ok()).with_context(|| format!("{file} holds {text:?}"))?;
-    ensure!(tenths > 0, "{file} says the motor swings at 0 Hz");
-    Ok(tenths as f32 / 10.0)
+    let raw: u32 = text.split_whitespace().next().and_then(|n| n.parse().ok()).with_context(|| format!("{file} holds {text:?}"))?;
+    ensure!(raw > 0, "{file} says the motor swings at 0 Hz");
+    Ok(if raw >= 500 { raw as f32 / 10.0 } else { raw as f32 })
 }
 
 /// A click as the driver loaded it: the slot the kernel keeps it in, and

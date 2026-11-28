@@ -139,8 +139,18 @@ impl App {
                 Drag::Press { x: x0, y: y0, action, edge: at_edge, at } => {
                     self.tracker.add(now, y);
                     let (dx, dy) = (x - x0, y - y0);
-                    self.drag = match at_edge {
-                        Some(from_left) if dx.abs() > slop && dx.abs() > dy.abs() => {
+                    self.drag = match (action, at_edge) {
+                        (Some(Action::Type(_)), _) => {
+                            // Keys on the on-screen keypad/keyboard never
+                            // scroll the page; tolerate finger roll and only
+                            // cancel the key when dragged well away from it.
+                            if dx.hypot(dy) > m.dp(40.0) {
+                                Drag::Held
+                            } else {
+                                Drag::Press { x: x0, y: y0, action, edge: None, at }
+                            }
+                        }
+                        (_, Some(from_left)) if dx.abs() > slop && dx.abs() > dy.abs() => {
                             self.dirty = true;
                             Drag::Edge { start: x0, from_left, armed: false, x, cy: y0 - m.dp(CUE_LIFT_DP) }
                         }
@@ -701,5 +711,34 @@ mod tests {
         app.touch(Touch::Move(40.0, 2100.0), &f, 32);
         app.touch(Touch::Up, &f, 40);
         assert_eq!(app.cue.as_ref().map(|c| c.1), Some(at), "it sinks back where it was");
+    }
+
+    #[test]
+    fn keypad_tap_survives_finger_roll_past_scroll_slop() {
+        let (f, i) = (fonts(), info());
+        let mut app = App::new(Screen::Decrypt, W, H, PPD);
+        app.data_waiting(Some((0, Keys::Digits)));
+        let (x, y) = spot(&mut app, &f, &i, Action::Type(Cap::Char('5')));
+        let roll = app.theme().m.dp(15.0);
+        app.touch(Touch::Down(x, y), &f, 1000);
+        app.touch(Touch::Move(x + roll * 0.4, y + roll), &f, 1020);
+        assert_eq!(app.state.held, Some(Action::Type(Cap::Char('5'))));
+        app.touch(Touch::Up, &f, 1040);
+        assert_eq!(app.state.code, "5");
+    }
+
+    #[test]
+    fn keypad_tap_cancels_when_dragged_far_off_without_scrolling() {
+        let (f, i) = (fonts(), info());
+        let mut app = App::new(Screen::Decrypt, W, H, PPD);
+        app.data_waiting(Some((0, Keys::Digits)));
+        let (x, y) = spot(&mut app, &f, &i, Action::Type(Cap::Char('5')));
+        let far = app.theme().m.dp(60.0);
+        app.touch(Touch::Down(x, y), &f, 1000);
+        app.touch(Touch::Move(x, y - far), &f, 1020);
+        assert_eq!(app.state.held, None);
+        assert_eq!(app.top().1, 0.0);
+        app.touch(Touch::Up, &f, 1040);
+        assert_eq!(app.state.code, "");
     }
 }

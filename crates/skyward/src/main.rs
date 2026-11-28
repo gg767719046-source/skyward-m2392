@@ -108,6 +108,14 @@ enum Cmd {
     Mount,
     /// Unmount what `mount` mounted and remove its device-mapper devices.
     Umount,
+    /// Resize and write a raw image into a logical partition of the booted slot in super.
+    #[cfg(target_os = "android")]
+    FlashLogical {
+        /// Base logical partition name without slot suffix (e.g. vendor_dlkm).
+        partition: String,
+        /// Path to the raw partition image to write.
+        image: PathBuf,
+    },
     /// Print where an update stands: its state, the slot it came from, each
     /// snapshot as libsnapshot keeps it and as the kernel maps it, and the
     /// kernel's snapshot targets.
@@ -251,6 +259,12 @@ fn main() -> Result<()> {
         Cmd::Recovery => recovery(),
         Cmd::Reboot { target } => {
             let p = Power::parse(&target).ok_or_else(|| anyhow!("unknown target {target:?}"))?;
+            if p == Power::Fastboot {
+                let cfg_path = Path::new("/").join(ramdisk::CONFIG);
+                if cfg_path.is_file() && !DeviceConfig::load(&cfg_path)?.device.fastbootd {
+                    anyhow::bail!("userspace fastbootd is disabled on this device for hardware safety");
+                }
+            }
             skyward_sys::power(p)
         }
         Cmd::Bcb => {
@@ -287,11 +301,43 @@ fn main() -> Result<()> {
         }
         Cmd::Umount => skyward_vab::unmount_partitions(booted_slot()?),
         #[cfg(target_os = "android")]
+        Cmd::FlashLogical { partition, image } => {
+            use std::io::{Read, Write};
+            let slot = booted_slot()?;
+            let size = std::fs::metadata(&image).with_context(|| format!("stat {}", image.display()))?.len();
+            skyward_vab::can_remake(slot, &partition, size)?;
+            let remade = skyward_vab::remake(slot, &partition, size)?;
+            let write_res = (|| -> Result<()> {
+                let mut src = std::fs::File::open(&image).with_context(|| format!("open {}", image.display()))?;
+                let mut dst = std::fs::OpenOptions::new()
+                    .write(true)
+                    .open(&remade.device)
+                    .with_context(|| format!("open {}", remade.device.display()))?;
+                let mut buf = vec![0u8; 1024 * 1024];
+                loop {
+                    let n = src.read(&mut buf)?;
+                    if n == 0 {
+                        break;
+                    }
+                    dst.write_all(&buf[..n])?;
+                }
+                dst.sync_all()?;
+                Ok(())
+            })();
+            let settle_res = skyward_vab::settle(&remade);
+            write_res?;
+            settle_res?;
+            println!("flashed {} ({size} bytes) to {}", image.display(), remade.name);
+            Ok(())
+        }
+        #[cfg(target_os = "android")]
         Cmd::Services { config } => {
             let slot = booted_slot()?;
             let props = skyward_info::installed_props(slot)?;
+            let krel = std::fs::read_to_string("/proc/sys/kernel/osrelease").map(|s| s.trim().to_owned()).unwrap_or_default();
             let cfg = DeviceConfig::load(&config)?;
-            let services: Vec<Started> = cfg.services.iter().filter(|s| s.runs_on(&props)).cloned().map(Started::from).collect();
+            let services: Vec<Started> =
+                cfg.services.iter().filter(|s| s.runs_on(&props) && s.runs_on_kernel(&krel)).cloned().map(Started::from).collect();
             let libraries = secure::libraries()?;
             services::start(&services, libraries.as_deref())?;
             keys::start(&keys::found(slot, libraries.as_deref())?.steps?, &module_folders(&cfg)?)?;
@@ -543,7 +589,9 @@ fn bring_up(cfg: &DeviceConfig, slot: skyward_vab::Slot, found: Result<keys::Fou
     {
         skyward_sys::kmsg(&format!("logd not started: {e:#}"))?;
     }
-    let services: Vec<Started> = cfg.services.iter().filter(|s| s.runs_on(&props)).cloned().map(Started::from).collect();
+    let krel = std::fs::read_to_string("/proc/sys/kernel/osrelease").map(|s| s.trim().to_owned()).unwrap_or_default();
+    let services: Vec<Started> =
+        cfg.services.iter().filter(|s| s.runs_on(&props) && s.runs_on_kernel(&krel)).cloned().map(Started::from).collect();
     // The drivers ask for their firmware by name, and the kernel looks only
     // in folders of its own unless told to pass on what it does not find
     // there to ueventd, which looks in the recovery's firmware folders.
@@ -766,11 +814,15 @@ fn recovery() -> Result<()> {
         skyward_sys::set_prop("sys.usb.config", "adb")?;
         let misc = bcb::misc();
         let message = bcb::read(&misc)?;
-        let request = message.request();
+        let mut request = message.request();
         if !request.work.lasts() {
             bcb::clear(&misc)?;
         }
         let cfg = DeviceConfig::load(Path::new("/").join(ramdisk::CONFIG))?;
+        if !cfg.device.fastbootd && request.work == bcb::Work::Fastboot {
+            skyward_sys::kmsg("blocked userspace fastbootd request for hardware safety; opening recovery menu instead")?;
+            request.work = bcb::Work::Menu;
+        }
         skyward_sys::kmsg(&format!(
             "{} {} recovery up, misc command {:?} args {:?}, asking for {:?}",
             cfg.device.codename,

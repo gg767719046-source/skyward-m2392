@@ -1,0 +1,109 @@
+[device]
+codename = "m2392"
+brand = "Meizu"
+model = "Meizu 20 INFINITY"
+ab = true
+# Hard safety rule on Meizu 20 INFINITY (m2392): entering userspace fastbootd
+# risks irreversible hardware damage. Never expose or invoke fastbootd.
+fastbootd = false
+soc = { hans = "第二代骁龙®8移动平台", hant = "Snapdragon® 8 Gen 2 行動平台", en = "Snapdragon® 8 Gen 2 Mobile Platform" }
+os_version_prop = "ro.mi.os.version.incremental"
+
+[display]
+# BOE NT37290 6.79" OLED panel (1368x3192 @ 120/60/30 Hz, 560 dpi).
+width = 1368
+height = 3192
+density = 560
+diagonal = 6.79
+corner_radius = 112
+
+[modules]
+sources = ["vendor_boot", "vendor_dlkm", "vendor"]
+# Goodix Berlin-D (goodix_ts) is already in our k618 vendor_boot
+# modules.load.recovery; listing it here ensures it is also loaded if a
+# vendor_boot omits it (already-loaded returns EEXIST and succeeds).
+load = ["goodix_ts"]
+
+# Mount modem_a/b at /vendor/firmware_mnt and bind-mount at /firmware so
+# drivers and secure-world apps find their firmware images.
+[firmware]
+partition = "modem"
+
+# Persist holds time offsets, secnvm, calibration, and Goodix data.
+[partitions]
+mounted = ["persist"]
+
+# Let the CPUs use their normal governor while recovery is running.
+[[service]]
+path = "/vendor/bin/sh"
+args = ["/vendor/bin/init.kernel.post_boot.sh"]
+libraries = ["/system/lib64", "/vendor/lib64"]
+oneshot = true
+user = "root"
+groups = ["root", "system", "wakelock", "graphics"]
+
+# Userspace QRTR nameserver for stock Flyme 12 (Linux 5.15). Linux 6.18 runs
+# the QRTR nameserver in-kernel, so this service is skipped automatically on 6.x.
+[[service]]
+path = "/vendor/bin/qrtr-ns"
+args = ["-f"]
+libraries = ["/system/lib64", "/vendor/lib64"]
+kernel_prefix = "5."
+user = "vendor_qrtr"
+groups = ["vendor_qrtr"]
+capabilities = ["NET_BIND_SERVICE"]
+
+# Protection Domain mapper for ADSP / pmic_glink / qcom_battmgr (battery
+# telemetry, health, cycle count).
+[[service]]
+path = "/vendor/bin/pd-mapper"
+libraries = ["/system/lib64", "/vendor/lib64"]
+user = "system"
+groups = ["system"]
+
+# Boot ADSP so pmic_glink and battery telemetry come online on both Linux 6.18
+# (/sys/kernel/boot_adsp/boot) and stock Flyme 12 5.15 (/sys/class/remoteproc).
+[[service]]
+path = "/vendor/bin/sh"
+args = ["-c", "if [ -w /sys/kernel/boot_adsp/boot ]; then echo 1 > /sys/kernel/boot_adsp/boot; else for r in /sys/class/remoteproc/remoteproc*; do case $(cat \"$r/name\" 2>/dev/null) in *adsp*) [ \"$(cat \"$r/state\" 2>/dev/null)\" = running ] || echo start > \"$r/state\"; break ;; esac; done; fi; exit 0"]
+libraries = ["/system/lib64", "/vendor/lib64"]
+oneshot = true
+user = "root"
+groups = ["root", "system"]
+
+# WLAN: WCN7850 on PCIe driven by qca_cld3_kiwi_v2 over cnss2.
+# WCNSS_qcom_cfg.ini lives in /vendor/etc/wifi/kiwi_v2/; persist/kiwi_v2/wlan_mac.bin
+# is optional (absent on stock devices).
+[wlan]
+modules = ["qca_cld3_kiwi_v2"]
+writes = [{ path = "/sys/kernel/cnss/fs_ready", value = "1" }]
+firmware = [
+    { name = "wlan/qca_cld/kiwi_v2/WCNSS_qcom_cfg.ini", path = "/vendor/etc/wifi/kiwi_v2/WCNSS_qcom_cfg.ini" },
+    { name = "wlan/qca_cld/kiwi_v2/wlan_mac.bin", partition = "persist", path = "kiwi_v2/wlan_mac.bin", optional = true },
+]
+interface = "wlan0"
+supplicant = "/vendor/bin/hw/wpa_supplicant"
+libraries = ["/vendor/lib64", "/system/lib64"]
+service = "android.hardware.wifi.supplicant.ISupplicant/default"
+probe = "http://connect.rom.miui.com/generate_204"
+
+# PM8550B qcom-hv-haptics with preloaded effect_0 (8 samples, 5000 mV,
+# linear magnitude scaling) and whole-Hz lra_frequency_hz (~179 Hz).
+[haptics]
+click = 0
+resonance = "/sys/class/qcom-haptics/lra_frequency_hz"
+strength = { lightest = 0.5, strongest = 1.0 }
+
+[backup]
+efs = ["modemst1", "modemst2", "fsg", "fsc", "persist"]
+data_skipped = ["vendor/tzstorage", "vendor/qtee", "vendor/goodix"]
+
+[wipe]
+logs = [
+    "/data/miuilog",
+    "/data/vendor/log",
+    "/data/vendor/ramdump",
+    "/data/vendor/pddump",
+    "/data/vendor/tombstones",
+    "/data/vendor/qti-logkit",
+]

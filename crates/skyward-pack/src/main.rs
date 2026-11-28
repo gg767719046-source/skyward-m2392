@@ -135,7 +135,10 @@ fn main() -> Result<()> {
                 anyhow::bail!("{} holds {}, which is not a stock recovery", stock.display(), e.name);
             }
             let read = |p: &PathBuf| std::fs::read(p).with_context(|| format!("read {}", p.display()));
-            skyward_config::DeviceConfig::load(&config)?;
+            let device_cfg = skyward_config::DeviceConfig::load(&config)?;
+            if !device_cfg.device.fastbootd {
+                rd.entries.retain(|e| e.name != "system/bin/fastbootd");
+            }
             rd.replace(paths::RECOVERY, read(&binary)?)?;
             // Install scripts look for the commands a stock recovery lacks
             // among its programs, and its unzip there too, a link to ziptool

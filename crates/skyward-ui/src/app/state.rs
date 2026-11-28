@@ -38,6 +38,8 @@ pub struct State {
     /// A computer connected over USB is offered internal storage.
     pub file_transfer: bool,
     pub reboot: usize,
+    /// Whether userspace fastbootd is permitted on this device.
+    pub fastbootd_allowed: bool,
     /// What the wipe page has chosen, by place in [`WIPES`].
     pub wipe: [bool; WIPES.len()],
     /// The phone has a cache partition, which the wipe page then offers.
@@ -212,6 +214,7 @@ impl Default for State {
             vibration: SLIDER_START,
             file_transfer: true,
             reboot: 0,
+            fastbootd_allowed: true,
             wipe: [false; WIPES.len()],
             cache_partition: false,
             phone_logs: 0,

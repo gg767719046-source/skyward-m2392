@@ -465,7 +465,7 @@ pub fn mount(cx: &Ctx) -> Frame {
 }
 
 /// Who made the recovery, as the About page names them under its version.
-const AUTHOR: &str = "© 2026 Kirk Lin";
+const AUTHOR: &str = "© 2026 Kirk Lin · 令和为一 lhf1a@github";
 
 /// About this device, modelled on the stock「我的设备」: the wordmark, the
 /// version and its author over a moving colour field, and the summary,
@@ -738,19 +738,20 @@ pub fn reboot(cx: &Ctx) -> Frame {
     let mut out = Vec::new();
     let top = t.m.content_top;
     let mut y = widgets::section_first(&mut c, t, f, top, l.pick(texts::reboot::TO));
-    let rows: Vec<Row> = REBOOT_TARGETS
-        .iter()
-        .enumerate()
-        .map(|(k, &(title, sub))| {
-            let r = Row::new(l.pick(title)).trail(Trail::Check(s.reboot == k));
-            match sub {
-                Some(text) => r.subtitle(l.pick(text)),
-                None => r,
-            }
-        })
-        .collect();
+    let mut rows = Vec::new();
+    let mut picks = Vec::new();
+    for (k, &(title, sub)) in REBOOT_TARGETS.iter().enumerate() {
+        if !s.fastbootd_allowed && TARGETS[k] == Target::Fastboot {
+            continue;
+        }
+        let r = Row::new(l.pick(title)).trail(Trail::Check(s.reboot == k));
+        rows.push(match sub {
+            Some(text) => r.subtitle(l.pick(text)),
+            None => r,
+        });
+        picks.push(Action::RebootTarget(k));
+    }
     let targets = widgets::list(&mut c, t, f, y, &rows);
-    let picks: Vec<Action> = (0..TARGETS.len()).map(Action::RebootTarget).collect();
     out.extend(hits(&targets.rows, &picks));
     y = targets.bottom;
     if let Some(slot) = cx.info.slot {

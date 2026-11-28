@@ -414,6 +414,7 @@ fn started(phone: &Phone, program: &Program, ready: Ready, registers: Vec<String
         registers,
         ready_hardware_service,
         when: None,
+        kernel_prefix: None,
         user: program.user.clone(),
         groups: program.groups.clone(),
         capabilities: program.capabilities.clone().unwrap_or_default(),

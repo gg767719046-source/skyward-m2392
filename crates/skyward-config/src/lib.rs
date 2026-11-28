@@ -278,6 +278,9 @@ pub struct Device {
     pub model: String,
     #[serde(default = "default_true")]
     pub ab: bool,
+    /// Whether userspace fastbootd is allowed on this device.
+    #[serde(default = "default_true")]
+    pub fastbootd: bool,
     /// SoC marketing name shown on the About page.
     #[serde(default)]
     pub soc: Option<Names>,
@@ -383,6 +386,10 @@ pub struct Service {
     /// runs only where the property has this value.
     #[serde(default)]
     pub when: Option<Property>,
+    /// Run only when the running kernel's release starts with this prefix
+    /// (for example `"5."` for daemons replaced by in-kernel services on 6.x).
+    #[serde(default)]
+    pub kernel_prefix: Option<String>,
     /// The user the program runs as, as the phone's own init runs it, by
     /// the name Android gives the account; root where none is given. What
     /// the program makes in the data partition is then that user's, as it
@@ -470,6 +477,11 @@ impl Service {
     /// system's own properties.
     pub fn runs_on(&self, props: &HashMap<String, String>) -> bool {
         self.when.as_ref().is_none_or(|p| props.get(&p.property) == Some(&p.value))
+    }
+
+    /// Whether the program should run under the currently booted kernel release.
+    pub fn runs_on_kernel(&self, release: &str) -> bool {
+        self.kernel_prefix.as_deref().is_none_or(|prefix| release.starts_with(prefix))
     }
 }
 
@@ -987,5 +999,27 @@ mod tests {
         assert!(!report.uses(Path::new("/vendor")));
         let nezha = DeviceConfig::parse(include_str!("../../../devices/nezha.toml")).unwrap();
         assert!(nezha.services[0].uses(Path::new("/vendor")), "its shell and its libraries are the vendor partition's");
+    }
+
+    #[test]
+    fn parses_m2392() {
+        let cfg = DeviceConfig::parse(include_str!("../../../devices/m2392.toml")).unwrap();
+        assert_eq!(cfg.device.codename, "m2392");
+        assert!(!cfg.device.fastbootd, "userspace fastbootd is disabled on m2392 for hardware safety");
+        assert_eq!((cfg.display.width, cfg.display.height, cfg.display.density), (1368, 3192, 560));
+        assert_eq!(cfg.modules.load, ["goodix_ts"]);
+        assert_eq!(cfg.firmware, Some(FirmwarePartition { partition: "modem".into() }));
+        assert_eq!(cfg.partitions.mounted, ["persist"]);
+        assert_eq!(cfg.backup.efs, ["modemst1", "modemst2", "fsg", "fsc", "persist"]);
+        let wlan = cfg.wlan.expect("m2392 WLAN is configured");
+        assert_eq!(wlan.modules, ["qca_cld3_kiwi_v2"]);
+        let haptics = cfg.haptics.expect("m2392 haptics is configured");
+        assert_eq!(haptics.click, Some(0));
+        let qrtr = cfg.services.iter().find(|s| s.path == "/vendor/bin/qrtr-ns").expect("qrtr-ns configured for 5.x kernels");
+        assert!(qrtr.runs_on_kernel("5.15.41-android13-8-g52b1e00ced39-ab135"));
+        assert!(!qrtr.runs_on_kernel("6.18.33-android17-6-gcc5284b4197c"));
+        let pd = cfg.services.iter().find(|s| s.path == "/vendor/bin/pd-mapper").expect("pd-mapper configured");
+        assert!(pd.runs_on_kernel("5.15.41-android13"));
+        assert!(pd.runs_on_kernel("6.18.33-android17"));
     }
 }

@@ -86,6 +86,9 @@ impl App {
                 return vec![if row.mounted { Effect::Unmount(base) } else { Effect::Mount(base) }];
             }
             Action::RebootTarget(i) => {
+                if !self.state.fastbootd_allowed && TARGETS.get(i) == Some(&Target::Fastboot) {
+                    return Vec::new();
+                }
                 self.state.reboot = i;
                 self.refresh();
             }
@@ -708,7 +711,12 @@ impl App {
     pub(super) fn confirmed(&mut self, which: Confirm, now: u64) -> Vec<Effect> {
         let (l, mut fx) = (self.state.lang, Vec::new());
         match which {
-            Confirm::Reboot => fx.push(Effect::Reboot(TARGETS[self.state.reboot])),
+            Confirm::Reboot => {
+                let target = TARGETS[self.state.reboot];
+                if self.state.fastbootd_allowed || target != Target::Fastboot {
+                    fx.push(Effect::Reboot(target));
+                }
+            }
             Confirm::Wipe => {
                 let chosen: Vec<Wipe> = WIPES.iter().zip(self.state.wipe).filter(|(_, on)| *on).map(|(&w, _)| w).collect();
                 match chosen.is_empty() {
