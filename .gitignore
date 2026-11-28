@@ -1,4 +1,7 @@
 target/
+dist/
+*.img
+*.img.sha256
 .idea/
 .vscode/
 .DS_Store
