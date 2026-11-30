@@ -69,8 +69,13 @@ impl StoredKey {
         if version.trim() != VERSION {
             bail!("{} is written in layout {}, Skyward reads layout {VERSION}", dir.display(), version.trim());
         }
-        if dir.join(FN_STRETCHING).exists() {
-            bail!("{} was written by an Android too old for Skyward to read", dir.display());
+        let stretching = dir.join(FN_STRETCHING);
+        if stretching.exists() {
+            let kind = fs::read_to_string(&stretching)
+                .with_context(|| format!("read {}", stretching.display()))?;
+            if !matches!(kind.trim(), "nopassword" | "none" | "default_keymaster") {
+                bail!("{} was written by an Android too old for Skyward to read", dir.display());
+            }
         }
         let secdiscardable_hash = match dir.join(FN_SECDISCARDABLE).exists() {
             true => hash_with_prefix(SECDISCARDABLE_PREFIX, &read(FN_SECDISCARDABLE)?),
@@ -231,6 +236,19 @@ mod tests {
         fs::remove_file(dir.join(FN_STRETCHING)).unwrap();
         fs::write(dir.join(FN_VERSION), "2").unwrap();
         assert!(refusal(&dir).contains("layout 2"), "{}", refusal(&dir));
+    }
+
+    #[test]
+    fn a_directory_with_unstretched_marker_is_accepted() {
+        let dir = tempdir("unstretched");
+        let key = [0x33u8; 32];
+        fs::write(dir.join(FN_VERSION), "1").unwrap();
+        fs::write(dir.join(FN_ENCRYPTED_KEY), wrap(b"secret", &[4; NONCE_BYTES], &key)).unwrap();
+        for marker in ["nopassword", "none", "default_keymaster"] {
+            fs::write(dir.join(FN_STRETCHING), marker).unwrap();
+            let s = StoredKey::load(&dir).unwrap();
+            assert_eq!(s.unwrap(Unwrap::<NoService>::Secret(b"secret")).unwrap(), key.to_vec());
+        }
     }
 
     #[test]

@@ -372,7 +372,9 @@ impl Phone {
             let folder = partition.at.join(DESCRIPTIONS);
             let mut files = Vec::new();
             let main = match self.properties.get(build) {
-                Some(build) if !build.is_empty() => format!("manifest_{build}.xml"),
+                Some(build) if !build.is_empty() && folder.join(format!("manifest_{build}.xml")).is_file() => {
+                    format!("manifest_{build}.xml")
+                }
                 _ => "manifest.xml".to_string(),
             };
             if folder.join(&main).is_file() {
@@ -450,4 +452,26 @@ mod tests {
         assert_eq!(phone.holds(&triggers(&["property:sys.boot_completed=1", "property:ro.boot.hwc=CN"])), Happens::No);
         assert_eq!(phone.holds(&triggers(&["charger"])), Happens::No, "nothing that happens as every phone starts");
     }
+    #[test]
+    fn missing_sku_description_falls_back_to_default_manifest() {
+        let tmp=std::env::temp_dir().join(format!("skyward-sku-manifest-{}",std::process::id()));
+        let folder=tmp.join("etc/vintf");
+        fs::create_dir_all(&folder).unwrap();
+        let xml=|pkg:&str|format!("<manifest version=\"1.0\" type=\"device\"><hal format=\"aidl\"><name>{pkg}</name><fqname>IProbe/default</fqname></hal></manifest>");
+        fs::write(folder.join("manifest.xml"),xml("test.standard")).unwrap();
+        let read = || Phone::read(vec![Partition::mounted("vendor",&tmp)],
+            [("ro.boot.product.vendor.sku".into(),"kalama".into())].into_iter().collect(),None).unwrap();
+        let baseline=read();
+        fs::write(folder.join("manifest_kalama.xml"),xml("test.sku")).unwrap();
+        let specific=read();
+        fs::remove_file(folder.join("manifest.xml")).unwrap();
+        fs::remove_file(folder.join("manifest_kalama.xml")).unwrap();
+        fs::remove_dir(&folder).unwrap();
+        fs::remove_dir(folder.parent().unwrap()).unwrap();
+        fs::remove_dir(&tmp).unwrap();
+        assert!(baseline.told_of().iter().any(|v|v=="test.standard.IProbe/default"));
+        assert!(specific.told_of().iter().any(|v|v=="test.sku.IProbe/default"));
+        assert!(!specific.told_of().iter().any(|v|v=="test.standard.IProbe/default"));
+    }
+
 }

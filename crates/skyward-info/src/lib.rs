@@ -276,10 +276,21 @@ const BOOT_PROPS: &str = "ro.boot.";
 /// after them, as Xiaomi's odm imports what each hardware version sets; so
 /// they come first here too, the same in a recovery as in the system.
 pub fn installed_props(slot: Slot) -> Result<HashMap<String, String>> {
+    props_from_mounts(slot, &skyward_vab::mounted_partitions(slot)?)
+}
+
+/// Resolve the same explicit mount set used to discover the hardware services.
+/// A mismatched slot or a duplicate partition must not contribute properties.
+pub fn props_from_mounts(slot: Slot, mounts: &[skyward_vab::Mounted]) -> Result<HashMap<String, String>> {
+    let mut seen = std::collections::HashSet::new();
+    for m in mounts {
+        anyhow::ensure!(m.partition.ends_with(slot.suffix()) && seen.insert(&m.partition),
+            "unexpected or duplicate partition {} for {}", m.partition, slot.suffix());
+    }
     let base = |m: &skyward_vab::Mounted| -> String {
         m.partition.strip_suffix(slot.suffix()).expect("mounted partitions carry the slot suffix").to_string()
     };
-    let mut parts = skyward_vab::mounted_partitions(slot)?;
+    let mut parts = mounts.to_vec();
     parts.sort_by_key(|m| PROP_ORDER.iter().position(|b| *b == base(m)).unwrap_or(PROP_ORDER.len()));
     let mut props: HashMap<String, String> = skyward_sys::props(BOOT_PROPS).into_iter().collect();
     for m in &parts {
@@ -577,5 +588,32 @@ mod tests {
         assert!(!said_online(Err(Error::from(ErrorKind::WouldBlock))).unwrap(), "Qualcomm's USB-C connector early in a boot");
         assert!(!said_online(Err(Error::from(ErrorKind::NotFound))).unwrap(), "a supply without the file");
         assert!(said_online(Err(Error::from(ErrorKind::PermissionDenied))).is_err(), "anything else is an error");
+    }
+}
+
+#[cfg(test)]
+mod explicit_mount_regressions {
+    use super::*;
+    fn part(path: &Path, name: &str) -> skyward_vab::Mounted {
+        skyward_vab::Mounted {partition: name.into(), mount_point: path.to_owned(), device: "/dev/test".into(), filesystem: "ext4".into()}
+    }
+    #[test]
+    fn uses_only_the_requested_mount_set_in_android_order() {
+        let tmp = tempfile::tempdir().unwrap();
+        let sys = tmp.path().join("sys");
+        let ven = tmp.path().join("ven");
+        fs::create_dir_all(sys.join("system")).unwrap();
+        fs::create_dir_all(&ven).unwrap();
+        fs::write(sys.join("system/build.prop"), "test.order=system\n").unwrap();
+        fs::write(ven.join("build.prop"), "test.order=vendor\n").unwrap();
+        let mounts = [part(&ven,"vendor_a"),part(&sys,"system_a")];
+        let props=props_from_mounts(Slot::A,&mounts).unwrap();
+        assert_eq!(props.get("test.order").map(String::as_str),Some("vendor"));
+    }
+    #[test]
+    fn refuses_multiple_sources_or_the_wrong_slot() {
+        let a=part(Path::new("/not-opened"),"vendor_a");
+        assert!(props_from_mounts(Slot::A,&[a.clone(),a.clone()]).is_err());
+        assert!(props_from_mounts(Slot::B,&[a]).is_err());
     }
 }

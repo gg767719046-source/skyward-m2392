@@ -658,12 +658,21 @@ fn place(file: &Firmware) -> Result<()> {
     let bytes = match &file.partition {
         None => held(Path::new(&file.path)).with_context(|| format!("read {}", file.path))?,
         Some(partition) => {
-            let at = Path::new(PARTITIONS).join(partition);
-            fs::create_dir_all(&at).with_context(|| format!("make {}", at.display()))?;
-            skyward_block::mount::mount_ro(&Path::new(skyward_block::BY_NAME).join(partition), &at)?;
-            let read = held(&at.join(&file.path)).with_context(|| format!("read {} on {partition}", file.path));
-            skyward_block::mount::umount(&at)?;
-            read?
+            let dev = Path::new(skyward_block::BY_NAME).join(partition);
+            let existing = skyward_block::devnum(&dev)
+                .ok()
+                .and_then(|num| skyward_block::mount::points_of(num).ok())
+                .and_then(|pts| pts.into_iter().next());
+            if let Some(mounted_at) = existing {
+                held(&mounted_at.join(&file.path)).with_context(|| format!("read {} on {partition}", file.path))?
+            } else {
+                let at = Path::new(PARTITIONS).join(partition);
+                fs::create_dir_all(&at).with_context(|| format!("make {}", at.display()))?;
+                skyward_block::mount::mount_ro(&dev, &at)?;
+                let read = held(&at.join(&file.path)).with_context(|| format!("read {} on {partition}", file.path));
+                skyward_block::mount::umount(&at)?;
+                read?
+            }
         }
     };
     match bytes {

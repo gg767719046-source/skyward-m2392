@@ -251,18 +251,42 @@ mod sys {
     /// is none yet. `slot` is the slot the phone runs from, whose
     /// init_boot image lends its header.
     pub fn install<R: Read + Seek>(zip: &mut ZipArchive<R>, contents: &Contents, size: u64, program: &[u8], slot: Slot, progress: &mut dyn FnMut(Step)) -> Result<()> {
-        writable(|| install_now(zip, contents, size, program, slot, progress))
+        writable(|| install_now(zip, contents, size, program, slot, progress, Path::new(PATH), Path::new(FOLDER)))
     }
 
-    fn install_now<R: Read + Seek>(zip: &mut ZipArchive<R>, contents: &Contents, size: u64, program: &[u8], slot: Slot, progress: &mut dyn FnMut(Step)) -> Result<()> {
-        let path = Path::new(PATH);
+    /// Stage m2392 dev7 without freeing the existing root while Recovery is
+    /// running its services from that root. A separate store holds dev7.
+    pub fn stage_m2392_dev7<R: Read + Seek>(zip: &mut ZipArchive<R>, contents: &Contents, program: &[u8]) -> Result<()> {
+        let path = Path::new("/metadata/skyward/dev7-staged.toml");
+        let folder = Path::new("/data/skyward/systems/dev7");
+        ensure!(skyward_vab::current_slot()? == Some(Slot::A), "not in slot A");
+        ensure!(contents.manifest.id == "pixelos17-m2392" && contents.manifest.version == "aston-20261109-k618.33-dev7", "not the dev7 package");
+        ensure!(!path.exists() && !folder.exists(), "dev7 staging already exists");
+        let needed = contents.least().div_ceil(GB) * GB;
+        ensure!(free()? > needed + 1_000_000_000, "not enough room for dev7 and its separate store");
+        writable(|| install_now(zip, contents, needed, program, Slot::A, &mut |_| {}, path, folder))
+    }
+
+    /// Stage m2392 dev8 without freeing the existing root while Recovery is
+    /// running its services from that root. A separate store holds dev8.
+    pub fn stage_m2392_dev8<R: Read + Seek>(zip: &mut ZipArchive<R>, contents: &Contents, program: &[u8]) -> Result<()> {
+        let path = Path::new("/metadata/skyward/dev8-staged.toml");
+        let folder = Path::new("/data/skyward/systems/dev8");
+        ensure!(skyward_vab::current_slot()? == Some(Slot::A), "not in slot A");
+        ensure!(contents.manifest.id == "pixelos17-m2392" && contents.manifest.version == "aston-20261109-k618.33-dev8", "not the dev8 package");
+        ensure!(!path.exists() && !folder.exists(), "dev8 staging already exists");
+        let needed = contents.least().div_ceil(GB) * GB;
+        ensure!(free()? > needed + 1_000_000_000, "not enough room for dev8 and its separate store");
+        writable(|| install_now(zip, contents, needed, program, Slot::A, &mut |_| {}, path, folder))
+    }
+
+    fn install_now<R: Read + Seek>(zip: &mut ZipArchive<R>, contents: &Contents, size: u64, program: &[u8], slot: Slot, progress: &mut dyn FnMut(Step), path: &Path, folder: &Path) -> Result<()> {
         let mut state = State::load(path)?;
         ensure!(state.switching.is_none(), "a switch begun before is not done yet");
         ensure!(state.system.is_none(), "another system is installed already");
         ensure!(size >= contents.least(), "a root of {size} bytes is less than the {} the system takes", contents.least());
         let room = room_now(slot)?;
         ensure!(size <= room, "the data partition has room for {room} bytes, less than {size}");
-        let folder = Path::new(FOLDER);
         fs::create_dir_all(folder).with_context(|| format!("make {}", folder.display()))?;
         if state.store.is_none() {
             let (boot, init_boot) = (skyward_block::size_bytes(store::partition(by_name(), store::BOOT, slot))?, skyward_block::size_bytes(store::partition(by_name(), store::INIT_BOOT, slot))?);

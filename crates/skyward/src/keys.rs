@@ -35,11 +35,15 @@ pub struct Found {
 /// against are opened, on a phone that carries them as a bundle of their
 /// own: each of its programs is given the folder among its own.
 pub fn found(slot: skyward_vab::Slot, libraries: Option<&Path>) -> Result<Found> {
-    let mut phone = read(slot, libraries)?;
+    from_mounts(slot, &skyward_vab::mounted_partitions(slot)?, libraries)
+}
+
+pub fn from_mounts(slot: skyward_vab::Slot, mounted: &[skyward_vab::Mounted], libraries: Option<&Path>) -> Result<Found> {
+    let mut phone = read(slot, mounted, libraries)?;
     let unnamed = naming::steps(&phone)?;
     if !unnamed.is_empty() {
         name(&unnamed)?;
-        phone = read(slot, libraries)?;
+        phone = read(slot, mounted, libraries)?;
     }
     Ok(Found { described: phone.told_of(), steps: secure::steps(&phone) })
 }
@@ -49,9 +53,8 @@ pub fn found(slot: skyward_vab::Slot, libraries: Option<&Path>) -> Result<Found>
 /// bootloader's, with those the recovery has set beside them as the
 /// phone's init sets them, and the installed build's. `libraries` is as
 /// [`found`] takes it.
-fn read(slot: skyward_vab::Slot, libraries: Option<&Path>) -> Result<Phone> {
-    let properties = skyward_info::installed_props(slot)?;
-    let mounted = skyward_vab::mounted_partitions(slot)?;
+fn read(slot: skyward_vab::Slot, mounted: &[skyward_vab::Mounted], libraries: Option<&Path>) -> Result<Phone> {
+    let properties = skyward_info::props_from_mounts(slot, mounted)?;
     let mut partitions = Vec::new();
     for name in PARTITIONS {
         let named = format!("{name}{}", slot.suffix());

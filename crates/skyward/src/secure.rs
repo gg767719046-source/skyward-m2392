@@ -293,8 +293,18 @@ fn register_again(registered: &[(String, String)]) -> Result<()> {
     }
     let binder = skyward_binder::driver::Binder::open()?;
     let until = Instant::now() + REGISTER_TIMEOUT;
-    for (name, service) in registered {
+    'registrations: for (name, service) in registered {
         while skyward_binder::service::find(&binder, name)?.is_none() {
+            if Instant::now() >= until
+                && name == "android.hardware.health.IHealth/default"
+                && service == "vendor.health-recovery"
+                && Path::new("/skyward/active-android-runtime").is_file()
+            {
+                // Recovery health is not a dependency of KeyMint/Gatekeeper.
+                // The battery UI will remain unavailable if it never returns.
+                skyward_sys::kmsg("secondary runtime: recovery health HAL did not re-register; continuing key-service bring-up")?;
+                continue 'registrations;
+            }
             ensure!(Instant::now() < until, "{name} has not registered again since init started {service} again");
             std::thread::sleep(Duration::from_millis(50));
         }

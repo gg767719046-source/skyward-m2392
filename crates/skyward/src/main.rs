@@ -32,6 +32,8 @@ mod relabel;
 #[cfg(target_os = "android")]
 mod secure;
 #[cfg(target_os = "android")]
+mod secondary;
+#[cfg(target_os = "android")]
 mod services;
 #[cfg(target_os = "android")]
 mod settings;
@@ -57,6 +59,9 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Cmd {
+    /// Inspect release-pinned m2392 secondary mounts privately; never start key services.
+    #[cfg(target_os = "android")]
+    InspectSecondary,
     /// Print what the About page shows, plus a partition summary.
     Info {
         /// Device configuration, e.g. devices/nezha.toml.
@@ -245,6 +250,8 @@ fn main() -> Result<()> {
         std::process::exit(code);
     }
     match Cli::parse().cmd {
+        #[cfg(target_os = "android")]
+        Cmd::InspectSecondary => secondary::inspect(),
         Cmd::Info { config } => info(&config),
         Cmd::Slot => slot(),
         Cmd::Modules { source } => modules(&source),
@@ -577,11 +584,21 @@ fn load_modules(cfg: &DeviceConfig, names: &[String]) -> Result<Vec<PathBuf>> {
 /// among the phone's partitions: where what the partitions say could not
 /// be made out, the phone's devices are up before that is said.
 #[cfg(target_os = "android")]
-fn bring_up(cfg: &DeviceConfig, slot: skyward_vab::Slot, found: Result<keys::Found>) -> Result<()> {
+fn bring_up(cfg: &DeviceConfig, slot: skyward_vab::Slot, mounted: &[skyward_vab::Mounted], found: Result<keys::Found>) -> Result<()> {
     let nodes = skyward_sys::ueventd::apply()?;
     skyward_sys::kmsg(&format!("{nodes} device nodes given the owner their phone describes"))?;
-    let props = skyward_info::installed_props(slot)?;
-    adopt_installed_version(&props)?;
+    let props = skyward_info::props_from_mounts(slot, mounted)?;
+    if Path::new("/skyward/native-build-version").is_file() {
+        // Keep the version asserted by the actual recovery build. Do not put
+        // another OS's version into read-only properties to make a key usable.
+        for name in BUILD_VERSION {
+            let native = skyward_sys::prop(name).with_context(|| format!("base recovery missing {name}"))?;
+            let mounted = props.get(name).with_context(|| format!("mounted runtime missing {name}"))?;
+            anyhow::ensure!(&native == mounted, "base recovery / mounted runtime mismatch: {name} ({native} vs {mounted}); key services not started");
+        }
+    } else {
+        adopt_installed_version(&props)?;
+    }
     // Without logd the phone's own programs still run, and only what they
     // log is lost, so why it did not start goes to the kernel log.
     if let Some(logd) = &cfg.logd
@@ -899,7 +916,49 @@ fn recovery() -> Result<()> {
 /// reason goes to the kernel log instead.
 #[cfg(target_os = "android")]
 fn prepare(cfg: &DeviceConfig, slot: skyward_vab::Slot) -> Result<Vec<skyward_config::Service>> {
-    match skyward_vab::mount_partitions(slot) {
+    // Opt-in only for a recovery that retains its OWN native version fields.
+    // A mixed/stale environment is not a reason to retry with altered KeyMint properties.
+    let native = Path::new("/skyward/native-build-version").is_file();
+    let active = Path::new("/skyward/active-android-runtime").is_file();
+    let selection = (|| -> Result<Option<secondary::View>> {
+        if cfg.device.codename == "m2392" && (active || native) {
+            let state = skyward_systems::install::state()?;
+            anyhow::ensure!(state.switching.is_none(), "pending Skyward switch: cannot select data environment");
+            if state.occupied.is_some() {
+                let view = secondary::View::open(slot, &state, false)?;
+                let props = skyward_info::props_from_mounts(slot, &view.partitions)?;
+                if native {
+                    for name in BUILD_VERSION {
+                        let declared = skyward_sys::prop(name).with_context(|| format!("native base missing {name}"))?;
+                        anyhow::ensure!(props.get(name)==Some(&declared), "native base does not match selected secondary for {name}; no key service started");
+                    }
+                } else {
+                    // Same property import used for the primary runtime, using the
+                    // verified active Android images instead. Never overwrite a
+                    // version already established by this boot.
+                    for name in BUILD_VERSION {
+                        let selected = props.get(name).with_context(|| format!("secondary missing {name}"))?;
+                        anyhow::ensure!(skyward_sys::prop(name).is_none_or(|v| &v == selected),
+                            "already-initialized recovery version conflicts at {name}");
+                    }
+                }
+                return Ok(Some(view));
+            }
+        }
+        Ok(None)
+    })();
+    let mut secondary_view = match selection {
+        Ok(view) => view,
+        Err(e) => {
+            skyward_sys::kmsg(&format!("data environment unavailable: {e:#}; keeping recovery menu without starting key services"))?;
+            return Ok(Vec::new());
+        }
+    };
+    let selected = match &secondary_view {
+        Some(view) => Ok(skyward_vab::Mounts { partitions: view.partitions.clone(), damaged: Vec::new() }),
+        None => skyward_vab::mount_partitions(slot),
+    };
+    match selected {
         Ok(mounts) => {
             for d in &mounts.damaged {
                 skyward_sys::kmsg(&format!("super: {d}"))?;
@@ -907,12 +966,16 @@ fn prepare(cfg: &DeviceConfig, slot: skyward_vab::Slot) -> Result<Vec<skyward_co
             for m in &mounts.partitions {
                 skyward_sys::kmsg(&format!("mounted {} on {} ({})", m.partition, m.mount_point.display(), m.filesystem))?;
             }
-            let found = secure::libraries().and_then(|libraries| keys::found(slot, libraries.as_deref()));
+            if let Some(v) = &mut secondary_view {
+                skyward_sys::kmsg("verified active m2392 secondary supplies the Android runtime and key-service configuration")?;
+                v.retain_until_reboot();
+            }
+            let found = secure::libraries().and_then(|libraries| keys::from_mounts(slot, &mounts.partitions, libraries.as_deref()));
             let steps = found.as_ref().ok().and_then(|found| found.steps.as_deref().ok());
             let programs = steps.map(keys::programs).unwrap_or_default();
             // Without them the screen still shows and the keys still work,
             // so this reason goes to the kernel log as well.
-            if let Err(e) = bring_up(cfg, slot, found) {
+            if let Err(e) = bring_up(cfg, slot, &mounts.partitions, found) {
                 skyward_sys::kmsg(&format!("devices not brought up: {e:#}"))?;
             }
             Ok(programs)

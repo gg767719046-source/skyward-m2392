@@ -7,6 +7,7 @@ STOCK_RECOVERY="${STOCK_RECOVERY:-}"
 CONFIG="${CONFIG:-$ROOT/devices/m2392.toml}"
 OUT_IMG="${OUT_IMG:-$DIST/Skyward-Recovery-0.5.1-m2392-lhf1a.img}"
 RUN_TESTS="${RUN_TESTS:-0}"
+PROFILE_ARGS=()
 
 usage() {
   cat <<'EOF'
@@ -17,6 +18,8 @@ Options:
   --out <path>           Output recovery image path (default: dist/Skyward-Recovery-0.5.1-m2392-lhf1a.img)
   --config <path>        Device config TOML (default: devices/m2392.toml)
   --test                 Run host cargo test before building
+  --active-android-runtime Select a verified m2392 secondary for Recovery data services
+  --native-build-version Retain version properties from an actual matching base
   -h, --help             Show this help
 
 Environment variables:
@@ -30,6 +33,7 @@ while [ "$#" -gt 0 ]; do
     --stock) STOCK_RECOVERY="$2"; shift 2 ;;
     --out) OUT_IMG="$2"; shift 2 ;;
     --config) CONFIG="$2"; shift 2 ;;
+    --active-android-runtime|--native-build-version) PROFILE_ARGS+=("$1"); shift ;;
     --test) RUN_TESTS=1; shift ;;
     -h|--help) usage; exit 0 ;;
     *) echo "ERROR: unknown option: $1" >&2; usage >&2; exit 2 ;;
@@ -64,6 +68,7 @@ cargo build --release -p skyward-pack
 
 echo "=== [4/4] Packing Skyward Recovery image for m2392 ==="
 target/release/skyward-pack recovery \
+  "${PROFILE_ARGS[@]}" \
   --stock "$STOCK_RECOVERY" \
   --binary target/aarch64-linux-android/release/skyward \
   --system-init target/system-init/aarch64-linux-android/release/system-init \

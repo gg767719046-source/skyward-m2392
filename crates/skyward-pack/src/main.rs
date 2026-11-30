@@ -48,6 +48,13 @@ enum Cmd {
         /// phone or a full update package holds it, ending in its AVB footer.
         #[arg(long)]
         stock: PathBuf,
+        /// Preserve the actual base recovery's build identity for a matched target.
+        /// Does not upgrade an older recovery or accept replacement version values.
+        #[arg(long)]
+        native_build_version: bool,
+        /// On m2392 use the verified active Android partition set, not always super.
+        #[arg(long, conflicts_with = "native_build_version")]
+        active_android_runtime: bool,
         /// Skyward built for the device (aarch64-linux-android).
         #[arg(long)]
         binary: PathBuf,
@@ -125,7 +132,7 @@ fn main() -> Result<()> {
             img.kernel = BootImage::read(&kernel)?.kernel;
             write(&out, &img, &img.to_bytes()?)
         }
-        Cmd::Recovery { stock, binary, system_init, config, font, mono, mono_license, out } => {
+        Cmd::Recovery { stock, native_build_version, active_android_runtime, binary, system_init, config, font, mono, mono_license, out } => {
             let size = partition_size(&stock)?;
             let mut img = BootImage::read(&stock)?;
             let mut rd = Ramdisk::decode(&img.ramdisk)?;
@@ -168,7 +175,15 @@ fn main() -> Result<()> {
                 .find(paths::PROP_DEFAULT)
                 .with_context(|| format!("{} is not in the ramdisk", paths::PROP_DEFAULT))?
                 .data;
-            let mut props = without(stock_props, &BUILD_VERSION);
+            let mut props = recovery_props(stock_props, native_build_version)?;
+            if active_android_runtime {
+                ensure!(device_cfg.device.codename == "m2392" && !device_cfg.device.fastbootd,
+                    "active runtime mode requires m2392 with userspace fastboot disabled");
+                rd.add("skyward/active-android-runtime", 0o444, Vec::new())?;
+            }
+            if native_build_version {
+                rd.add("skyward/native-build-version", 0o444, Vec::new())?;
+            }
             props.extend_from_slice(b"\nro.secure=0\nro.adb.secure=0\nro.debuggable=1\nro.ota.allow_downgrade=true\n");
             rd.replace(paths::PROP_DEFAULT, props)?;
             img.ramdisk = rd.encode()?;
@@ -259,6 +274,23 @@ const TASK_PROFILES: &[u8] = include_bytes!("task_profiles.json");
 const MTP_RC: &[u8] = include_bytes!("mtp.rc");
 
 /// A property file without the lines that set any of `names`.
+fn recovery_props(props: &[u8], native: bool) -> Result<Vec<u8>> {
+    if !native {
+        return Ok(without(props, &BUILD_VERSION));
+    }
+    let text = std::str::from_utf8(props)?;
+    for name in BUILD_VERSION {
+        let mut values = text.lines().filter_map(|l| l.split_once('=')).filter(|(k, _)| k.trim() == name);
+        let first = values.next().map(|(_, v)| v.trim()).filter(|v| !v.is_empty())
+            .with_context(|| format!("base recovery has no nonempty {name}"))?;
+        // OTA ramdisks may repeat an identical platform property in multiple
+        // generated sections. Preserve the original bytes; never pick a winner.
+        ensure!(values.all(|(_, v)| v.trim() == first),
+            "base recovery contains conflicting {name} values");
+    }
+    Ok(props.to_vec())
+}
+
 fn without(props: &[u8], names: &[&str]) -> Vec<u8> {
     let mut out = Vec::with_capacity(props.len());
     for line in props.split_inclusive(|b| *b == b'\n') {
@@ -319,6 +351,19 @@ ro.vendor.build.security_patch=2026-10-01\nro.vendor.build.security_patch_level=
         assert!(text.contains("ro.build.version.release_or_codename=13"), "a longer name is left alone");
         assert!(text.contains("ro.vendor.build.security_patch_level=1"), "a longer name is left alone");
         assert!(text.contains("ro.build.id=TQ") && text.contains("ro.product.name=ishtar"));
+    }
+
+    #[test]
+    fn native_version_fields_are_preserved_verbatim_or_rejected() {
+        let original = b"ro.build.version.release=17\nro.build.version.security_patch=2026-11-05\nro.vendor.build.security_patch=2026-09-01\n";
+        assert_eq!(recovery_props(original, true).unwrap(), original);
+        let repeated = [original.as_slice(), b"ro.build.version.security_patch=2026-11-05\n"].concat();
+        assert_eq!(recovery_props(&repeated, true).unwrap(), repeated);
+        let conflict = [original.as_slice(), b"ro.build.version.security_patch=2026-10-01\n"].concat();
+        assert!(recovery_props(&conflict, true).is_err());
+        assert!(recovery_props(b"ro.build.version.release=17\n", true).is_err());
+        assert!(recovery_props(&[original.as_slice(), b"ro.vendor.build.security_patch=\n"].concat(), true).is_err());
+        assert!(recovery_props(original, false).unwrap().is_empty());
     }
 
     #[test]

@@ -120,3 +120,9 @@ export ANDROID_NDK_HOME=/path/to/android-ndk-r28c
 - 本项目遵循 **[GNU General Public License v3.0 or later (GPL-3.0-or-later)](LICENSE)** 协议开源，完整保留上游版权与许可证声明。
 - 衷心感谢上游项目 **[kirklin/skyward](https://github.com/kirklin/skyward)**（`Copyright (C) 2026 Kirk Lin`）提供的优秀 Rust Recovery 框架。
 - 本机移植、安全适配与维护：**令和为一（[lhf1a](https://github.com/lhf1a)）**。
+
+### m2392: secondary system and data
+
+For the development device with a known PixelOS secondary, pass `--active-android-runtime` to `scripts/build_m2392.sh --stock STOCK_RECOVERY.img`. Recovery verifies the active A-slot boot set and the exact supported secondary root image before read-only partition mapping. It then discovers the original Android hardware services from the same partition set used for build properties. This path does not relax KeyMint, file encryption, or credential checks, and it is not a generic reader for arbitrary secondary images. The tested profiles are exact dev2, dev7 and dev8 images. New builds require their own validation profile.
+
+The separate `--native-build-version` option retains the identity of an actual matching Recovery base; it is mutually exclusive with `--active-android-runtime`. Neither option changes the m2392 prohibition on userspace fastbootd. See the workspace rules before performing any device writes. Do not format encrypted userdata in response to a failed decryption attempt.
