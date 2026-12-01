@@ -94,7 +94,7 @@ fn other_init_boot(places: &Places, state: &State) -> Result<Vec<u8>> {
 
 /// Finish the switch the state holds; `init_boot` is the other system's
 /// init_boot image where a switch to it made it already.
-#[allow(clippy::collapsible_if)]
+#[allow(clippy::collapsible_if, clippy::single_match)]
 fn finish(
     places: &Places,
     state: &mut State,
@@ -161,11 +161,8 @@ fn finish(
     })?;
 
     if switching.to == Who::Other {
-        match private {
-            Some(volume) => {
-                volume.select(true)?;
-            }
-            None => {}
+        if let Some(volume) = private {
+            volume.select(true)?;
         }
     }
 
