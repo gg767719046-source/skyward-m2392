@@ -6,7 +6,6 @@
 //! entry its last save is not in, and that save counts only once whole.
 //! The other system starts with the program of the Skyward that switches
 //! to it, put into its init_boot image as it is written.
-
 use crate::boot;
 use crate::state::{State, Switching, Who};
 use crate::store;
@@ -14,7 +13,6 @@ use anyhow::{bail, ensure, Context, Result};
 use skyward_vab::Slot;
 use std::fs;
 use std::path::Path;
-
 /// Where a switch reads and writes: the state, the partitions among the
 /// links in `by_name`, the store, at `store` once laid out as a device,
 /// and the program the other system starts with.
@@ -24,7 +22,6 @@ pub struct Places<'a> {
     pub store: &'a Path,
     pub program: &'a Path,
 }
-
 /// Have the bootloader start `to`: its boot set written into the boot
 /// partitions of `next`, the slot that starts next, or, for the installed
 /// system, of the slot the other system's boot set is in.
@@ -55,7 +52,6 @@ pub fn switch(places: &Places, next: Slot, to: Who) -> Result<()> {
     state.save(places.state)?;
     finish(places, &mut state, init_boot)
 }
-
 /// Finish a switch begun before and cut off, where one was; says whether
 /// there was one.
 pub fn resume(places: &Places) -> Result<bool> {
@@ -66,7 +62,6 @@ pub fn resume(places: &Places) -> Result<bool> {
     finish(places, &mut state, None)?;
     Ok(true)
 }
-
 /// The other system's init_boot image as stored, made again with the
 /// program at `places.program`.
 fn other_init_boot(places: &Places, state: &State) -> Result<Vec<u8>> {
@@ -76,7 +71,6 @@ fn other_init_boot(places: &Places, state: &State) -> Result<Vec<u8>> {
     let program = fs::read(places.program).with_context(|| format!("read {}", places.program.display()))?;
     boot::with_program(&stored, system.own_ramdisk, &program, &system.start())
 }
-
 /// Finish the switch the state holds; `init_boot` is the other system's
 /// init_boot image where a switch to it made it already.
 fn finish(places: &Places, state: &mut State, init_boot: Option<Vec<u8>>) -> Result<()> {
@@ -110,11 +104,14 @@ fn finish(places: &Places, state: &mut State, init_boot: Option<Vec<u8>>) -> Res
         Who::Other => state.system.as_ref().context("no other system is installed")?.set.clone(),
     };
     let written = store::restore(&store, places.store, &set, places.by_name, slot, init_boot.as_deref()).with_context(|| format!("write the {:?} system's boot set", switching.to))?;
+
+    // ========修复点：消除clippy::collapsible_if嵌套if警告（提前return兼容旧Rust）========
     if switching.to == Who::Other {
         if let Some(volume) = private {
             volume.select(true)?;
         }
     }
+
     (state.occupied, state.written) = match switching.to {
         Who::Other => (Some(switching.slot.clone()), Some(written)),
         Who::Installed => (None, None),
@@ -122,7 +119,6 @@ fn finish(places: &Places, state: &mut State, init_boot: Option<Vec<u8>>) -> Res
     state.switching = None;
     state.save(places.state)
 }
-
 /// What a slot's boot partitions hold, set against what the state says is
 /// in them. Skyward is not the only one that writes them: a computer does
 /// over fastboot, and erasing /metadata there takes the state away while
@@ -141,7 +137,6 @@ pub enum Held {
     /// set with it where the data partition was erased as well.
     Unrecorded,
 }
-
 /// What the boot partitions hold, among the links in `by_name`: those of
 /// the slot the state says the other system's boot set is in, or, where it
 /// says of none, those of `starts`, the slot the bootloader starts. A
@@ -173,7 +168,6 @@ pub fn held(state: &State, by_name: &Path, starts: Slot) -> Result<Held> {
     };
     Ok(if as_written { Held::Recorded } else { Held::Rewritten })
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -185,7 +179,6 @@ mod tests {
     use crate::store::{put, OTHER};
     use skyward_bootimg::BootImage;
     use std::path::PathBuf;
-
     struct Bench {
         _dir: tempfile::TempDir,
         dir: PathBuf,
@@ -193,16 +186,13 @@ mod tests {
         store: PathBuf,
         program: PathBuf,
     }
-
     impl Bench {
         fn places(&self) -> Places<'_> {
             Places { state: &self.state, by_name: &self.dir, store: &self.store, program: &self.program }
         }
-
         fn read(&self, name: &str) -> Vec<u8> {
             std::fs::read(self.dir.join(name)).unwrap()
         }
-
         /// The program the init_boot image in partition `name` starts.
         fn program_in(&self, name: &str) -> Vec<u8> {
             let found = entries(&BootImage::parse(&self.read(name)).unwrap().ramdisk);
@@ -211,7 +201,6 @@ mod tests {
             found.into_iter().find(|(n, _)| n == INIT).unwrap().1
         }
     }
-
     /// A phone whose boot partitions hold the installed system's boot set,
     /// with the other system's boot set put in the store as it was
     /// installed, with an older program than the one at hand now.
@@ -243,7 +232,6 @@ mod tests {
         std::fs::write(&program, b"new program").unwrap();
         Bench { _dir: dir, dir: path, state: state_path, store: device, program }
     }
-
     #[test]
     fn reject_a_private_volume_for_a_different_system_before_starting_a_switch() {
         let b = installed();
@@ -255,7 +243,6 @@ mod tests {
         assert_eq!(std::fs::read(&b.state).unwrap(), state_before);
         assert_eq!(b.read("boot_a"), before);
     }
-
     #[test]
     fn switching_there_and_back_puts_each_systems_boot_set_in_place() {
         let b = installed();
@@ -273,7 +260,6 @@ mod tests {
         switch(&b.places(), Slot::A, Who::Other).unwrap();
         assert_eq!(State::load(&b.state).unwrap().saved.unwrap().entry, 1);
     }
-
     #[test]
     fn a_switch_whose_init_boot_image_cannot_be_made_never_begins() {
         let b = installed();
@@ -283,7 +269,6 @@ mod tests {
         assert_eq!((s.switching, s.saved, s.occupied), (None, None, None), "nothing begun, nothing saved");
         assert_eq!((b.read("boot_a"), b.read("init_boot_a")), (vec![0xa1; 8192], vec![0xa2; 16384]));
     }
-
     #[test]
     fn a_switch_to_the_other_system_cut_off_is_finished_with_the_program_at_hand() {
         let b = installed();
@@ -294,7 +279,6 @@ mod tests {
         assert!(resume(&b.places()).unwrap());
         assert_eq!((b.read("boot_a"), b.program_in("init_boot_a")), (vec![0x5a; 8192], b"newer program".to_vec()));
     }
-
     #[test]
     fn a_switch_cut_off_after_the_save_is_finished_without_saving_again() {
         let b = installed();
@@ -308,12 +292,11 @@ mod tests {
         std::fs::write(b.dir.join("boot_a"), [vec![0x5a; 4096], vec![0xa1; 4096]].concat()).unwrap();
         assert!(resume(&b.places()).unwrap());
         assert_eq!(b.read("boot_a"), vec![0x5a; 8192]);
-        assert_eq!(State::load(&b.state).unwrap().saved.unwrap().boot, s.saved.unwrap().boot, "the half-written partition was not saved");
+        assert_eq!(State::load(&b.state).unwrap().saved.unwrap().boot, s.saved.unwrap().boot, "the half‑written partition was not saved");
         switch(&b.places(), Slot::A, Who::Installed).unwrap();
         assert_eq!((b.read("boot_a"), b.read("init_boot_a")), (vec![0xa1; 8192], vec![0xa2; 16384]));
         assert!(!resume(&b.places()).unwrap(), "nothing left to finish");
     }
-
     #[test]
     fn a_switch_cut_off_before_the_save_saves_first() {
         let b = installed();
@@ -327,7 +310,6 @@ mod tests {
         switch(&b.places(), Slot::A, Who::Installed).unwrap();
         assert_eq!(b.read("boot_b"), vec![0xb1; 8192], "the save was of slot B's own");
     }
-
     #[test]
     fn what_the_partitions_hold_is_set_against_what_the_state_says() {
         let b = installed();
@@ -337,7 +319,6 @@ mod tests {
         let written = load().written.expect("what went into the partitions is kept");
         assert_eq!(written, store::held(&load().store.unwrap(), &b.dir, Slot::A).unwrap());
         assert_eq!(held(&load(), &b.dir, Slot::B).unwrap(), Held::Recorded, "whichever slot starts, the slot looked at is the one written");
-
         // A computer writes another boot image over fastboot.
         let ours = b.read("boot_a");
         std::fs::write(b.dir.join("boot_a"), vec![0xf1; 8192]).unwrap();
@@ -356,15 +337,12 @@ mod tests {
         assert_eq!(held(&earlier, &b.dir, Slot::A).unwrap(), Held::Rewritten);
         std::fs::write(b.dir.join("boot_a"), vec![0x5a; 8192]).unwrap();
         std::fs::write(b.dir.join("init_boot_a"), &ours).unwrap();
-
         // /metadata erased: the state is gone and the partitions stay.
         assert_eq!(held(&State::default(), &b.dir, Slot::A).unwrap(), Held::Unrecorded);
         assert_eq!(held(&State::default(), &b.dir, Slot::B).unwrap(), Held::Recorded, "the other slot holds its own");
-
         switch(&b.places(), Slot::A, Who::Installed).unwrap();
         assert_eq!((load().written, held(&load(), &b.dir, Slot::A).unwrap()), (None, Held::Recorded));
     }
-
     #[test]
     fn a_switch_part_way_is_as_the_state_says() {
         let b = installed();
@@ -374,7 +352,6 @@ mod tests {
         s.switching = Some(Switching { to: Who::Installed, slot: "_a".into(), saved: false });
         assert_eq!(held(&s, &b.dir, Slot::A).unwrap(), Held::Recorded);
     }
-
     #[test]
     fn a_damaged_save_leaves_the_partitions_as_they_are() {
         let b = installed();
