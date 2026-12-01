@@ -10,12 +10,10 @@ use std::{
     io::Write,
     path::{Path, PathBuf},
 };
-
 pub const RECORD: &str = "pixelos-data.toml";
 use skyward_block::fstab::{PIXELOS_DATA as DEVICE, PIXELOS_KEYS as KEY_DIR};
 const DSU: &str = "/metadata/gsi/dsu";
 const IMAGE: &str = "userdata_gsi";
-
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PrivateData {
@@ -23,7 +21,6 @@ pub struct PrivateData {
     pub lp_sha256: String,
     pub pixel_root_id: String,
 }
-
 impl PrivateData {
     pub fn load(state_file: &Path) -> Result<Option<Self>> {
         let path = state_file.with_file_name(RECORD);
@@ -43,7 +40,6 @@ impl PrivateData {
         );
         Ok(Some(record))
     }
-
     pub fn check_system(&self, state: &crate::State, slot: skyward_vab::Slot) -> Result<()> {
         let system = state.system.as_ref().context("missing PixelOS secondary")?;
         ensure!(
@@ -54,7 +50,6 @@ impl PrivateData {
         );
         Ok(())
     }
-
     fn layout(&self, dsu: &Path) -> Result<Metadata> {
         ensure!(
             fs::read(dsu.join("active"))? == b"pixelos",
@@ -82,7 +77,6 @@ impl PrivateData {
         );
         skyward_lp::read_image_bytes(&data)
     }
-
     fn targets(&self, md: &Metadata, device: (u32, u32), raw_bytes: u64) -> Result<Vec<Target>> {
         let [disk] = md.block_devices.as_slice() else {
             anyhow::bail!("private image must use one backing partition")
@@ -134,7 +128,6 @@ impl PrivateData {
         ensure!(total == self.bytes / 512, "private data image size changed");
         Ok(targets)
     }
-
     /// Validate the pinned image before changing which kernel will boot.
     /// The data volume, the secondary root and the boot store share userdata.
     pub fn check_private_volume(&self, state: &crate::State) -> Result<()> {
@@ -168,7 +161,6 @@ impl PrivateData {
         );
         Ok(())
     }
-
     /// Disable the private volume before replacing any boot partition. Arm it
     /// only after the PixelOS boot pair is durable and before clearing the
     /// switch journal. An interrupted switch then follows the same ordering.
@@ -193,7 +185,7 @@ impl PrivateData {
         );
         let value = if pixelos { "0" } else { "disabled" };
         if !pixelos {
-            // Android removes this transient marker at first-stage mount.
+            // Android removes this transient marker at first‑stage mount.
             // Clear it before HyperOS can read a fstab during early boot.
             match fs::remove_file(dsu.join("booted")) {
                 Ok(()) => fs::File::open(dsu)?.sync_all()?,
@@ -216,7 +208,6 @@ impl PrivateData {
         );
         Ok(())
     }
-
     fn validated_targets(&self) -> Result<Vec<Target>> {
         let raw = Path::new(skyward_block::BY_NAME).join("userdata");
         self.targets(
@@ -225,7 +216,6 @@ impl PrivateData {
             skyward_block::size_bytes(&raw)?,
         )
     }
-
     pub fn map_for_recovery(&self) -> Result<()> {
         use skyward_block::dm;
         let entries = skyward_block::fstab::read("/data")?;
@@ -261,31 +251,30 @@ impl PrivateData {
                     );
                     start += sectors;
                 }
-                PathBuf::from(format!("/dev/block/dm-{minor}"))
+                PathBuf::from(format!("/dev/block/dm‑{minor}"))
             }
         };
         let alias = Path::new(DEVICE);
         if !alias.try_exists()? {
             fs::create_dir_all(alias.parent().unwrap())?;
             if let Err(e) = std::os::unix::fs::symlink(&node, alias) {
-                if e.kind() != std::io::ErrorKind::AlreadyExists {
-                    return Err(e.into());
+                match e.kind() {
+                    std::io::ErrorKind::AlreadyExists => {}
+                    _ => return Err(e.into()),
                 }
             }
         }
         ensure!(
             skyward_block::devnum(alias)? == skyward_block::devnum(node)?,
-            "incorrect private-volume alias"
+            "incorrect private‑volume alias"
         );
         Ok(())
     }
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use skyward_lp::{BlockDevice, Geometry, Partition};
-
     fn record() -> PrivateData {
         PrivateData {
             bytes: 8192,
