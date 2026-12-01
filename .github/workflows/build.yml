@@ -1,5 +1,4 @@
 name: Build
-
 # Every push is linted and tested, and the recovery is built for every
 # device in devices/, each image zipped. A tag starting with v publishes
 # those zips as a release, each shown as the phone it is for. Run by hand,
@@ -14,17 +13,13 @@ on:
         description: The codename of the one device to build for; every device when empty
         required: false
         default: ""
-
 permissions:
   contents: read
-
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: ${{ github.ref_type != 'tag' }}
-
 env:
   CARGO_TERM_COLOR: always
-
 jobs:
   # A release goes by its tag to whoever downloads it, and a build by the
   # version built into it, which is what it holds against the newest
@@ -44,7 +39,6 @@ jobs:
             echo "::error::the tag is $GITHUB_REF_NAME, and the workspace builds version $version"
             exit 1
           fi
-
   check:
     name: Lint and test
     runs-on: ubuntu-24.04
@@ -57,7 +51,6 @@ jobs:
         run: cargo test --locked --workspace
       - name: Lint what runs on the phone
         run: cargo ndk -t arm64-v8a --platform 30 clippy --locked --workspace --all-targets -- -D warnings
-
   tools:
     name: Build the recovery service and the packer
     runs-on: ubuntu-24.04
@@ -85,7 +78,6 @@ jobs:
           path: tools/
           if-no-files-found: error
           retention-days: 1
-
   devices:
     name: List the devices
     runs-on: ubuntu-24.04
@@ -103,7 +95,6 @@ jobs:
           else
             echo "devices=$(basename -s .toml devices/*.toml | jq -R . | jq -sc .)" >> "$GITHUB_OUTPUT"
           fi
-
   recovery:
     name: Recovery for ${{ matrix.device }}
     needs: [tools, devices]
@@ -120,24 +111,46 @@ jobs:
           path: tools
       - name: Make the tools runnable
         run: chmod +x tools/skyward tools/skyward-pack
-      - name: Read the stock build the recovery is made on
+
+      - name: Prepare base recovery (m2392 use local release image)
         id: stock
-        run: tools/skyward-pack stock --config "devices/${{ matrix.device }}.toml" >> "$GITHUB_OUTPUT"
-      - name: Restore the stock recovery
+        run: |
+          mkdir -p stock
+          if [[ "${{ matrix.device }}" == "m2392" ]]; then
+            gh release download base-m2392-recovery-on-publish \
+              -R gg767719046-source/skyward-m2392 \
+              --pattern "Flyme12.5.1.0A-recovery.img" \
+              --dir stock
+            export STOCK_VERSION="Flyme12.5.1.0A"
+            export STOCK_SHA256="4fbef94114465df59b4f6ccade7fbb4aae343eb9fc9718671b959e42ff0dbbd0"
+            echo "version=$STOCK_VERSION" >> "$GITHUB_OUTPUT"
+            echo "recovery=$STOCK_SHA256" >> "$GITHUB_OUTPUT"
+          else
+            tools/skyward-pack stock --config "devices/${{ matrix.device }}.toml" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Take stock image from OTA (skip for m2392)
+        if: matrix.device != 'm2392'
         id: cache
         uses: actions/cache@v6
         with:
           path: stock/recovery.img
           key: stock-recovery-${{ steps.stock.outputs.recovery }}
-      # Only what the recovery partition takes is read of the package,
-      # which is several gigabytes in all.
-      - name: Take the recovery partition out of the stock package
-        if: steps.cache.outputs.cache-hit != 'true'
+
+      - name: Extract recovery from stock package (skip for m2392)
+        if: (matrix.device != 'm2392') && (steps.cache.outputs.cache-hit != 'true')
         run: tools/skyward-pack stock --config "devices/${{ matrix.device }}.toml" --out stock/recovery.img
-      - name: Check the stock recovery
+
+      - name: Check the stock recovery sha256
         env:
           RECOVERY: ${{ steps.stock.outputs.recovery }}
-        run: echo "$RECOVERY  stock/recovery.img" | sha256sum --check
+        run: |
+          if [[ "${{ matrix.device }}" == "m2392" ]]; then
+            echo "$RECOVERY  stock/Flyme12.5.1.0A-recovery.img" | sha256sum --check
+          else
+            echo "$RECOVERY  stock/recovery.img" | sha256sum --check
+          fi
+
       - name: Pack the recovery
         id: pack
         env:
@@ -147,25 +160,28 @@ jobs:
           if [ "$GITHUB_REF_TYPE" = tag ]; then version="$GITHUB_REF_NAME"; else version="${GITHUB_SHA::7}"; fi
           name="skyward-$version-$DEVICE-$STOCK"
           mkdir out
-          tools/skyward-pack recovery --stock stock/recovery.img --binary tools/skyward --system-init tools/system-init \
+          if [[ "$DEVICE" == "m2392" ]]; then
+            BASE_IMG="stock/Flyme12.5.1.0A-recovery.img"
+          else
+            BASE_IMG="stock/recovery.img"
+          fi
+          tools/skyward-pack recovery --stock "$BASE_IMG" --binary tools/skyward --system-init tools/system-init \
             --config "devices/$DEVICE.toml" --font resources/fonts/MiSansVF.ttf --mono resources/fonts/KirkMono-Regular.ttf \
             --mono-license resources/fonts/KirkMono-OFL.txt --out "out/$name.img"
           echo "name=$name" >> "$GITHUB_OUTPUT"
-      # The image is the whole partition, flashed as it is, and most of it
-      # is the room the recovery leaves empty; it is handed out zipped.
+
       - name: Zip the image
         working-directory: out
         env:
           NAME: ${{ steps.pack.outputs.name }}
         run: zip -9 "$NAME.zip" "$NAME.img"
-      # The artifact takes the zip's name.
+
       - uses: actions/upload-artifact@v7
         with:
           path: out/${{ steps.pack.outputs.name }}.zip
           archive: false
           if-no-files-found: error
           retention-days: 7
-
   release:
     name: Publish the release
     if: github.ref_type == 'tag'
