@@ -417,6 +417,16 @@ fn protector(user: u32) -> Result<crate::user::Protector> {
 /// number itself.
 const TYPED_SLOT: u32 = 100_000;
 
+/// Recovery contacts the Gatekeeper HAL directly. Match gatekeeperd's DSU
+/// user namespace for a credential enrolled by the private PixelOS volume.
+fn gatekeeper_user(user: u32) -> Result<u32> {
+    if skyward_block::fstab::uses_pixelos_data(&table()?)? {
+        anyhow::ensure!(user < 1_000_000, "Gatekeeper user ID outside DSU namespace");
+        return Ok(user + 1_000_000);
+    }
+    Ok(user)
+}
+
 /// What the phone calls the enrolment of a user's own secret, among the
 /// blobs it keeps for that user.
 const BLOBS: &str = "spblob";
@@ -517,7 +527,7 @@ fn open_user_files(service: &KeyMint, user: u32, credential: Option<&[u8]>, owne
         (Bound::Secdiscardable(secdiscardable), Some(lock)) => {
             let (binder, hardware) = (Binder::open()?, Binder::hardware()?);
             let note = Gatekeeper::open(&binder, &hardware)?.verify(
-                TYPED_SLOT + user,
+                gatekeeper_user(TYPED_SLOT.checked_add(user).context("Gatekeeper user ID overflow")?)?,
                 &lock.enrolled,
                 &crate::user::gatekeeper_password(&stretched),
             )?;
@@ -576,7 +586,7 @@ fn secret_note(user: u32, synthetic_password: &[u8]) -> Result<Note> {
     let (binder, hardware) = (Binder::open()?, Binder::hardware()?);
     let password = crate::user::secret_gatekeeper_password(synthetic_password);
     let asked = Gatekeeper::open(&binder, &hardware)
-        .and_then(|gatekeeper| gatekeeper.verify(user, &enrolled, &password))
+        .and_then(|gatekeeper| gatekeeper.verify(gatekeeper_user(user)?, &enrolled, &password))
         .with_context(|| format!("have the secure world check the secret behind user {user}'s credential"));
     Ok(match asked {
         Ok(token) => Note { token: Some(token), refused: None },

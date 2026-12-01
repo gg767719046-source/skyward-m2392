@@ -38,6 +38,13 @@ pub fn switch(places: &Places, next: Slot, to: Who) -> Result<()> {
         (Who::Installed, Some(s)) => s.clone(),
         (Who::Installed, None) => bail!("the installed system's boot set is in the partitions already"),
     };
+    if let Some(volume) = crate::private_data::PrivateData::load(places.state)? {
+        let selected = Slot::from_suffix(&slot).context("invalid private data slot")?;
+        volume.check_system(&state, selected)?;
+        if to == Who::Other {
+            volume.check_private_volume(&state)?;
+        }
+    }
     // Made before the switch begins, so that a switch begun is one that
     // can be finished.
     let init_boot = match to {
@@ -81,6 +88,14 @@ fn finish(places: &Places, state: &mut State, init_boot: Option<Vec<u8>>) -> Res
         (Who::Other, None) => Some(other_init_boot(places, state)?),
         (Who::Installed, _) => None,
     };
+    let private = crate::private_data::PrivateData::load(places.state)?;
+    if let Some(volume) = &private {
+        volume.check_system(state, slot)?;
+        if switching.to == Who::Other {
+            volume.check_private_volume(state)?;
+        }
+        volume.select(false)?;
+    }
     // While the installed system's boot set is the one in the partitions,
     // it is saved before the other's is written over it.
     if state.occupant(&switching.slot) == Who::Installed && !switching.saved {
@@ -95,6 +110,11 @@ fn finish(places: &Places, state: &mut State, init_boot: Option<Vec<u8>>) -> Res
         Who::Other => state.system.as_ref().context("no other system is installed")?.set.clone(),
     };
     let written = store::restore(&store, places.store, &set, places.by_name, slot, init_boot.as_deref()).with_context(|| format!("write the {:?} system's boot set", switching.to))?;
+    if switching.to == Who::Other {
+        if let Some(volume) = private {
+            volume.select(true)?;
+        }
+    }
     (state.occupied, state.written) = match switching.to {
         Who::Other => (Some(switching.slot.clone()), Some(written)),
         Who::Installed => (None, None),
@@ -222,6 +242,18 @@ mod tests {
         let program = path.join("system-init");
         std::fs::write(&program, b"new program").unwrap();
         Bench { _dir: dir, dir: path, state: state_path, store: device, program }
+    }
+
+    #[test]
+    fn reject_a_private_volume_for_a_different_system_before_starting_a_switch() {
+        let b = installed();
+        let state_before = std::fs::read(&b.state).unwrap();
+        let before = b.read("boot_a");
+        let record = format!("bytes = 8192\nlp_sha256 = \"{}\"\npixel_root_id = \"unrelated\"\n", "00".repeat(32));
+        std::fs::write(b.state.with_file_name(crate::private_data::RECORD), record).unwrap();
+        assert!(switch(&b.places(), Slot::A, Who::Other).is_err());
+        assert_eq!(std::fs::read(&b.state).unwrap(), state_before);
+        assert_eq!(b.read("boot_a"), before);
     }
 
     #[test]

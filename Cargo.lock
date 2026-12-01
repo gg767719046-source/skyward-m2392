@@ -2763,6 +2763,7 @@ dependencies = [
  "skyward-block",
  "skyward-bootimg",
  "skyward-config",
+ "skyward-lp",
  "skyward-vab",
  "tempfile",
  "toml",

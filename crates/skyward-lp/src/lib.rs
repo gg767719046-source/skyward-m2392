@@ -391,9 +391,14 @@ pub fn read(super_dev: &Path, slot: u32) -> Result<Metadata> {
 /// the metadata, its names taken as they are.
 pub fn read_image(path: &Path) -> Result<Metadata> {
     let data = std::fs::read(path).with_context(|| format!("read {}", path.display()))?;
-    let geometry = data.get(..GEOMETRY_SIZE as usize).with_context(|| format!("{} ends inside its geometry", path.display()))?;
-    let geometry = Geometry::parse(geometry).with_context(|| format!("read the geometry of {}", path.display()))?;
-    parse_metadata(&geometry, &data[GEOMETRY_SIZE as usize..], None).with_context(|| format!("read the metadata of {}", path.display()))
+    read_image_bytes(&data).with_context(|| format!("read {}", path.display()))
+}
+
+/// Parse the same bytes whose digest a caller verified.
+pub fn read_image_bytes(data: &[u8]) -> Result<Metadata> {
+    let geometry = data.get(..GEOMETRY_SIZE as usize).context("image ends inside its geometry")?;
+    let geometry = Geometry::parse(geometry).context("read the image geometry")?;
+    parse_metadata(&geometry, &data[GEOMETRY_SIZE as usize..], None).context("read image metadata")
 }
 
 /// Read the metadata for `slot` out of an image of a whole super, which

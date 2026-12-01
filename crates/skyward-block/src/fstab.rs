@@ -7,6 +7,17 @@ use std::path::{Path, PathBuf};
 /// Where the phone's own partitions keep the table.
 pub const FILES: [&str; 2] = ["/vendor/etc/fstab.qcom", "/odm/etc/fstab.qcom"];
 
+/// PixelOS uses Android's DSU credential namespace for this private data image.
+pub const PIXELOS_DATA: &str = "/dev/block/mapper/userdata_gsi";
+pub const PIXELOS_KEYS: &str = "/metadata/vold/metadata_encryption/dsu/pixelos";
+
+pub fn uses_pixelos_data(entries: &[Entry]) -> anyhow::Result<bool> {
+    let private = entries.iter().any(|e| e.device == PIXELOS_DATA || e.extra("keydirectory") == Some(PIXELOS_KEYS));
+    anyhow::ensure!(!private || entries.iter().all(|e| e.mount_point == "/data" && e.device == PIXELOS_DATA && e.extra("keydirectory") == Some(PIXELOS_KEYS)),
+                    "mixed private and physical data entries");
+    Ok(private)
+}
+
 /// One filesystem the phone knows about.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Entry {
@@ -124,6 +135,22 @@ mod tests {
 /dev/block/bootdevice/by-name/userdata /data f2fs noatime,discard latemount,wait,fileencryption=aes-256-xts:aes-256-cts:v2,keydirectory=/metadata/vold/metadata_encryption,metadata_encryption=aes-256-xts:wrappedkey_v0,quota
 /dev/block/bootdevice/by-name/userdata /data mifs noatime,discard latemount,wait,keydirectory=/metadata/vold/metadata_encryption
 ";
+
+    #[test]
+    fn private_data_requires_the_matching_block_device_and_key_directory_in_every_entry() {
+        let host = entries(TABLE)[1].clone();
+        assert!(!uses_pixelos_data(std::slice::from_ref(&host)).unwrap());
+        let mut private = host.clone();
+        private.device = PIXELOS_DATA.into();
+        assert!(uses_pixelos_data(std::slice::from_ref(&private)).is_err());
+        for flag in &mut private.extras {
+            if flag.starts_with("keydirectory=") {
+                *flag = format!("keydirectory={PIXELOS_KEYS}");
+            }
+        }
+        assert!(uses_pixelos_data(std::slice::from_ref(&private)).unwrap());
+        assert!(uses_pixelos_data(&[host, private]).is_err());
+    }
 
     #[test]
     fn a_mount_point_can_be_named_once_per_filesystem_it_might_hold() {

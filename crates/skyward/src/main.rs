@@ -970,6 +970,23 @@ fn prepare(cfg: &DeviceConfig, slot: skyward_vab::Slot) -> Result<Vec<skyward_co
                 skyward_sys::kmsg("verified active m2392 secondary supplies the Android runtime and key-service configuration")?;
                 v.retain_until_reboot();
             }
+            if cfg.device.codename == "m2392" && secondary_view.is_some() {
+                let private = (|| -> Result<()> {
+                    let path = Path::new(skyward_systems::state::PATH);
+                    if let Some(volume) = skyward_systems::private_data::PrivateData::load(path)? {
+                        let state = skyward_systems::install::state()?;
+                        anyhow::ensure!(state.occupied.as_deref() == Some("_a") && state.switching.is_none(), "ambiguous secondary system");
+                        volume.check_system(&state, slot)?;
+                        volume.check_private_volume(&state)?;
+                        volume.map_for_recovery()?;
+                    }
+                    Ok(())
+                })();
+                if let Err(e) = private {
+                    skyward_sys::kmsg(&format!("private data unavailable: {e:#}"))?;
+                    return Ok(Vec::new());
+                }
+            }
             let found = secure::libraries().and_then(|libraries| keys::from_mounts(slot, &mounts.partitions, libraries.as_deref()));
             let steps = found.as_ref().ok().and_then(|found| found.steps.as_deref().ok());
             let programs = steps.map(keys::programs).unwrap_or_default();

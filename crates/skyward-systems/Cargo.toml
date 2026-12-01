@@ -13,6 +13,7 @@ hex = { workspace = true }
 libc = { workspace = true }
 serde = { workspace = true }
 sha2 = "0.10.9"
+skyward-lp = { path = "../skyward-lp" }
 skyward-block = { path = "../skyward-block" }
 skyward-bootimg = { path = "../skyward-bootimg" }
 skyward-vab = { path = "../skyward-vab" }

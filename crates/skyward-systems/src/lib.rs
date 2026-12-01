@@ -9,6 +9,7 @@ use std::collections::HashMap;
 pub mod boot;
 pub mod install;
 pub mod package;
+pub mod private_data;
 pub mod state;
 pub mod store;
 pub mod switch;

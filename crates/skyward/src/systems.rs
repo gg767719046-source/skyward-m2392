@@ -3,7 +3,7 @@
 //! a switch between them, and the second system removed, one task after
 //! another, each ending with the systems read again.
 
-use anyhow::{Context, Result};
+use anyhow::{ensure, Context, Result};
 use skyward_systems::{install, Overview, State, Who};
 use skyward_vab::Slot;
 use std::os::fd::RawFd;
@@ -97,9 +97,39 @@ fn switched(done: Result<Who>) -> Event {
     }
 }
 
-/// The system a request in misc names.
-fn named(name: &str) -> Result<Who> {
-    Who::named(name, &install::state()?).with_context(|| format!("no system named {name:?} is installed"))
+/// Check the Meizu's slot and completed boot sets before an unattended switch.
+fn check_m2392_request(state: &State, current: Slot, next: Slot) -> Result<()> {
+    ensure!(current == Slot::A && next == Slot::A, "m2392 system switching requires slot A");
+    ensure!(
+        state.occupied.as_deref().is_none_or(|slot| slot == "_a"),
+        "the PixelOS boot set is not recorded in slot A"
+    );
+    if let Some(switching) = &state.switching {
+        ensure!(
+            switching.slot == "_a" && switching.to == Who::Installed,
+            "a different system switch is already in progress"
+        );
+    }
+    if state.occupied.is_some() || state.switching.is_some() {
+        ensure!(state.saved.is_some() && state.written.is_some(), "the slot-A boot sets are not verified");
+    }
+    Ok(())
+}
+
+/// Switch to the system named by an Android recovery request.
+fn switch_named(name: &str) -> Result<Who> {
+    let state = install::state()?;
+    let to = Who::named(name, &state).with_context(|| format!("no system named {name:?} is installed"))?;
+    if to == Who::Installed && state.system.as_ref().is_some_and(|system| system.id == "pixelos17-m2392") {
+        let current = skyward_vab::current_slot()?.context("not an A/B phone")?;
+        check_m2392_request(&state, current, next_slot()?)?;
+        ensure!(
+            install::held(&state, current)? == skyward_systems::Held::Recorded,
+            "the slot-A boot partitions have changed since Skyward switched to PixelOS"
+        );
+    }
+    switch(to)?;
+    Ok(to)
 }
 
 /// The work on the systems, from a thread of its own.
@@ -126,7 +156,7 @@ impl Worker {
                         Err(e) => Some(Event::NotResumed(format!("{e:#}"))),
                     },
                     Task::Switch(to) => Some(switched(switch(to).map(|()| to))),
-                    Task::SwitchNamed(name) => Some(switched(named(&name).and_then(|to| switch(to).map(|()| to)))),
+                    Task::SwitchNamed(name) => Some(switched(switch_named(&name))),
                     Task::Remove => install::remove().err().map(|e| Event::Failed(format!("{e:#}"))),
                 };
                 if let Some(event) = told {
@@ -158,5 +188,33 @@ impl Worker {
         let events = self.worker.events();
         self.pending -= events.iter().filter(|e| matches!(e, Event::Read(_))).count();
         events
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn m2392_rejects_unattended_switches_involving_slot_b() {
+        let mut state = State::default();
+        assert!(check_m2392_request(&state, Slot::A, Slot::A).is_ok());
+        assert!(check_m2392_request(&state, Slot::A, Slot::B).is_err());
+        assert!(check_m2392_request(&state, Slot::B, Slot::A).is_err());
+        state.occupied = Some("_b".into());
+        assert!(check_m2392_request(&state, Slot::A, Slot::A).is_err());
+    }
+
+    #[test]
+    fn m2392_requires_saved_and_recorded_boot_sets() {
+        let mut state = State { occupied: Some("_a".into()), ..State::default() };
+        assert!(check_m2392_request(&state, Slot::A, Slot::A).is_err());
+        state.saved = Some(skyward_systems::state::Saved {
+            entry: 0, boot: "saved boot".into(), init_boot: "saved init_boot".into(),
+        });
+        state.written = Some(skyward_systems::state::Written {
+            boot: "pixelos boot".into(), init_boot: "pixelos init_boot".into(),
+        });
+        assert!(check_m2392_request(&state, Slot::A, Slot::A).is_ok());
     }
 }

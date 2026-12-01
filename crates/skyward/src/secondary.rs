@@ -67,6 +67,9 @@ impl View {
             "aston-20261109-k618.33-dev2" => (BYTES, ROOT_SHA, "/data/skyward/systems/pixelos17-m2392.img"),
             "aston-20261109-k618.33-dev7" => (5280088064, "fda45846713587a0eeaa03f3f2bac68d8c64509de2792e0670cfb9b353c674e2", "/data/skyward/systems/dev7/pixelos17-m2392.img"),
             "aston-20261109-k618.33-dev8" => (5280092160, "ac0eabdfcdb5d175cda51d1dfbb2b83c5758f0015b5c4a22cd445fef2198b5a1", "/data/skyward/systems/dev8/pixelos17-m2392.img"),
+            "aston-20261109-k618.33-dev9" => (5280473088, "24975f474c3147a748102ff8bd1e4227068d9f319415677de4fb417e1b5868d7", "/data/skyward/systems/dev9/pixelos17-m2392.img"),
+            "aston-20261109-k618.33-dev10" => (5280481280, "db445499893adf4d1f38c0bf3d72cdcaf252ef750970006df9ec68a2d2b1ea6c", "/data/skyward/systems/dev10/pixelos17-m2392.img"),
+            "aston-20261109-k618.33-dev10p" => (5280481280, "c33f0b285a0e24803b038cb82f4b97b6e8df37810a62bf4356ca31c88f5a1a18", "/data/skyward/systems/dev10p/pixelos17-m2392.img"),
             _ => anyhow::bail!("secondary not release-pinned"),
         };
         let a = &sys.root;

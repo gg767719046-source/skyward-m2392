@@ -254,30 +254,36 @@ mod sys {
         writable(|| install_now(zip, contents, size, program, slot, progress, Path::new(PATH), Path::new(FOLDER)))
     }
 
+    /// Stage a named m2392 secondary build on slot A in its own store without
+    /// freeing the currently mounted secondary root.
+    pub fn stage_m2392_slot_a<R: Read + Seek>(zip: &mut ZipArchive<R>, contents: &Contents, program: &[u8], tag: &str) -> Result<()> {
+        let state_path = PathBuf::from(format!("/metadata/skyward/{tag}-staged.toml"));
+        let folder = PathBuf::from(format!("/data/skyward/systems/{tag}"));
+        let expected_version = format!("aston-20261109-k618.33-{tag}");
+        ensure!(skyward_vab::current_slot()? == Some(Slot::A), "not in slot A");
+        ensure!(contents.manifest.id == "pixelos17-m2392" && contents.manifest.version == expected_version, "not the {tag} package");
+        ensure!(!state_path.exists() && !folder.exists(), "{tag} staging already exists");
+        let needed = contents.least().div_ceil(GB) * GB;
+        ensure!(free()? > needed + 1_000_000_000, "not enough room for {tag} and its separate store");
+        writable(|| install_now(zip, contents, needed, program, Slot::A, &mut |_| {}, &state_path, &folder))
+    }
+
     /// Stage m2392 dev7 without freeing the existing root while Recovery is
     /// running its services from that root. A separate store holds dev7.
     pub fn stage_m2392_dev7<R: Read + Seek>(zip: &mut ZipArchive<R>, contents: &Contents, program: &[u8]) -> Result<()> {
-        let path = Path::new("/metadata/skyward/dev7-staged.toml");
-        let folder = Path::new("/data/skyward/systems/dev7");
-        ensure!(skyward_vab::current_slot()? == Some(Slot::A), "not in slot A");
-        ensure!(contents.manifest.id == "pixelos17-m2392" && contents.manifest.version == "aston-20261109-k618.33-dev7", "not the dev7 package");
-        ensure!(!path.exists() && !folder.exists(), "dev7 staging already exists");
-        let needed = contents.least().div_ceil(GB) * GB;
-        ensure!(free()? > needed + 1_000_000_000, "not enough room for dev7 and its separate store");
-        writable(|| install_now(zip, contents, needed, program, Slot::A, &mut |_| {}, path, folder))
+        stage_m2392_slot_a(zip, contents, program, "dev7")
     }
 
     /// Stage m2392 dev8 without freeing the existing root while Recovery is
     /// running its services from that root. A separate store holds dev8.
     pub fn stage_m2392_dev8<R: Read + Seek>(zip: &mut ZipArchive<R>, contents: &Contents, program: &[u8]) -> Result<()> {
-        let path = Path::new("/metadata/skyward/dev8-staged.toml");
-        let folder = Path::new("/data/skyward/systems/dev8");
-        ensure!(skyward_vab::current_slot()? == Some(Slot::A), "not in slot A");
-        ensure!(contents.manifest.id == "pixelos17-m2392" && contents.manifest.version == "aston-20261109-k618.33-dev8", "not the dev8 package");
-        ensure!(!path.exists() && !folder.exists(), "dev8 staging already exists");
-        let needed = contents.least().div_ceil(GB) * GB;
-        ensure!(free()? > needed + 1_000_000_000, "not enough room for dev8 and its separate store");
-        writable(|| install_now(zip, contents, needed, program, Slot::A, &mut |_| {}, path, folder))
+        stage_m2392_slot_a(zip, contents, program, "dev8")
+    }
+
+    /// Stage m2392 dev9 without freeing the existing root while Recovery is
+    /// running its services from that root. A separate store holds dev9.
+    pub fn stage_m2392_dev9<R: Read + Seek>(zip: &mut ZipArchive<R>, contents: &Contents, program: &[u8]) -> Result<()> {
+        stage_m2392_slot_a(zip, contents, program, "dev9")
     }
 
     fn install_now<R: Read + Seek>(zip: &mut ZipArchive<R>, contents: &Contents, size: u64, program: &[u8], slot: Slot, progress: &mut dyn FnMut(Step), path: &Path, folder: &Path) -> Result<()> {
@@ -385,6 +391,9 @@ mod sys {
     /// where it is there, its root and the store out of the data partition,
     /// which has to be open, and the state with them.
     pub fn remove() -> Result<()> {
+        metadata()?;
+        ensure!(!Path::new(PATH).with_file_name(crate::private_data::RECORD).try_exists()?,
+            "remove the PixelOS private data enrollment before removing its system");
         ensure!(skyward_block::mount::is_mount_point(data())?, "the data partition is not open");
         ensure_installed()?;
         writable(|| {

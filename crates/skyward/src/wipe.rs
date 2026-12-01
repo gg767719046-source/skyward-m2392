@@ -169,6 +169,12 @@ pub struct Plan {
 /// names the filesystem the system asked for it to be made as here.
 pub fn factory_reset(reformat: Option<String>) -> Result<Plan, Stop> {
     let plan = (|| -> Result<Result<Plan, Refusal>> {
+        let config = Path::new("/").join(skyward_config::ramdisk::CONFIG);
+        if config.is_file() && skyward_config::DeviceConfig::load(config)?.device.codename == "m2392" {
+            skyward_systems::install::metadata()?;
+            let record = Path::new(skyward_systems::state::PATH).with_file_name(skyward_systems::private_data::RECORD);
+            ensure!(!record.try_exists()?, "a whole-device reset would also erase the other system's private data volume");
+        }
         if let Some(hold) = update_hold()? {
             return Ok(Err(Refusal::Update(hold)));
         }
