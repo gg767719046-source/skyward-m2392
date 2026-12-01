@@ -4,9 +4,7 @@ name: Build
 # those zips as a release, each shown as the phone it is for. Run by hand,
 # it can build for one device alone.
 on:
-  push:
-    branches: ["**"]
-    tags: ["v*"]
+  tags: ["v*"]
   workflow_dispatch:
     inputs:
       device:
@@ -111,24 +109,22 @@ jobs:
           path: tools
       - name: Make the tools runnable
         run: chmod +x tools/skyward tools/skyward-pack
-
       - name: Prepare base recovery (m2392 use local release image)
         id: stock
         run: |
           mkdir -p stock
           if [[ "${{ matrix.device }}" == "m2392" ]]; then
-            gh release download base-m2392-recovery-on-publish \
+            gh release download m2392-recovery-base \
               -R gg767719046-source/skyward-m2392 \
               --pattern "Flyme12.5.1.0A-recovery.img" \
               --dir stock
             export STOCK_VERSION="Flyme12.5.1.0A"
-            export STOCK_SHA256="4fbef94114465df59b4f6ccade7fbb4aae343eb9fc9718671b959e42ff0dbbd0"
+            export STOCK_SHA256="此处替换成你真实镜像的sha256哈希值"
             echo "version=$STOCK_VERSION" >> "$GITHUB_OUTPUT"
             echo "recovery=$STOCK_SHA256" >> "$GITHUB_OUTPUT"
           else
             tools/skyward-pack stock --config "devices/${{ matrix.device }}.toml" >> "$GITHUB_OUTPUT"
           fi
-
       - name: Take stock image from OTA (skip for m2392)
         if: matrix.device != 'm2392'
         id: cache
@@ -136,11 +132,9 @@ jobs:
         with:
           path: stock/recovery.img
           key: stock-recovery-${{ steps.stock.outputs.recovery }}
-
       - name: Extract recovery from stock package (skip for m2392)
         if: (matrix.device != 'm2392') && (steps.cache.outputs.cache-hit != 'true')
         run: tools/skyward-pack stock --config "devices/${{ matrix.device }}.toml" --out stock/recovery.img
-
       - name: Check the stock recovery sha256
         env:
           RECOVERY: ${{ steps.stock.outputs.recovery }}
@@ -150,7 +144,6 @@ jobs:
           else
             echo "$RECOVERY  stock/recovery.img" | sha256sum --check
           fi
-
       - name: Pack the recovery
         id: pack
         env:
@@ -169,13 +162,11 @@ jobs:
             --config "devices/$DEVICE.toml" --font resources/fonts/MiSansVF.ttf --mono resources/fonts/KirkMono-Regular.ttf \
             --mono-license resources/fonts/KirkMono-OFL.txt --out "out/$name.img"
           echo "name=$name" >> "$GITHUB_OUTPUT"
-
       - name: Zip the image
         working-directory: out
         env:
           NAME: ${{ steps.pack.outputs.name }}
         run: zip -9 "$NAME.zip" "$NAME.img"
-
       - uses: actions/upload-artifact@v7
         with:
           path: out/${{ steps.pack.outputs.name }}.zip
