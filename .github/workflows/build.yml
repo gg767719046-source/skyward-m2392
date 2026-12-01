@@ -116,12 +116,12 @@ jobs:
         run: |
           mkdir -p stock
           if [[ "${{ matrix.device }}" == "m2392" ]]; then
-            gh release download m2392-recovery-base \
+            gh release download m2392-stock-recovery-base \
               -R gg767719046-source/skyward-m2392 \
               --pattern "Flyme12.5.1.0A-recovery.img" \
               --dir stock
             export STOCK_VERSION="Flyme12.5.1.0A"
-            export STOCK_SHA256="此处替换成你真实镜像的sha256哈希值"
+            export STOCK_SHA256="4fbef94114465df59b4f6ccade7fbb4aae343eb9fc9718671b959e42ff0dbbd0"
             echo "version=$STOCK_VERSION" >> "$GITHUB_OUTPUT"
             echo "recovery=$STOCK_SHA256" >> "$GITHUB_OUTPUT"
           else
