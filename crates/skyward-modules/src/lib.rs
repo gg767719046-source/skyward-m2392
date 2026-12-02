@@ -28,21 +28,54 @@ pub fn source_dir(source: &str) -> Result<PathBuf> {
 /// loaded. Returns the files loaded, dependencies first.
 pub fn load(dirs: &[PathBuf], names: &[String]) -> Result<Vec<PathBuf>> {
     let mut loaded = Vec::new();
+
     for name in names {
         let file = format!("{name}.ko");
-        let dir = dirs
+
+        // Find a modules.dep graph that knows this module.
+        // The recovery override directory intentionally has no modules.dep:
+        // its dependency graph comes from the original vendor modules.
+        let graphs = dirs
             .iter()
-            .find(|d| d.join(&file).is_file())
-            .ok_or_else(|| anyhow!("{file} is in none of {dirs:?}"))?;
-        let graph = parse_dep(dir)?;
-        for m in graph.load_order(std::slice::from_ref(&file)) {
-            let path = graph
-                .resolve_path(&m)
-                .ok_or_else(|| anyhow!("{m} is listed in {}/modules.dep but missing", dir.display()))?;
+            .filter(|dir| dir.join("modules.dep").is_file())
+            .map(parse_dep)
+            .collect::<Result<Vec<_>>>()?;
+
+        let graph = graphs
+            .into_iter()
+            .find(|graph| graph.deps.contains_key(&file))
+            .ok_or_else(|| {
+                anyhow!(
+                    "{file} is not listed in modules.dep in any of {dirs:?}"
+                )
+            })?;
+
+        // Dependencies are resolved across all configured directories.
+        // Since recovery is first in the source list, a recovery module
+        // overrides a stock module with the same filename.
+        for module in graph.load_order(std::slice::from_ref(&file)) {
+            let path = dirs
+                .iter()
+                .find_map(|dir| {
+                    let direct = dir.join(&module);
+
+                    if direct.is_file() {
+                        return Some(direct);
+                    }
+
+                    find_file(dir, &module)
+                })
+                .ok_or_else(|| {
+                    anyhow!(
+                        "{module} is listed in modules.dep but missing from {dirs:?}"
+                    )
+                })?;
+
             insmod(&path, "")?;
             loaded.push(path);
         }
     }
+
     Ok(loaded)
 }
 
