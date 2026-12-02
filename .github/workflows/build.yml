@@ -105,14 +105,22 @@ jobs:
         device: ${{ fromJSON(needs.devices.outputs.devices) }}
     steps:
       - uses: actions/checkout@v7
+
+      - name: Check GitHub rate limit
+        run: |
+          curl -H "Authorization: token ${{ secrets.GITHUB_TOKEN }}" https://api.github.com/rate_limit
+
       - uses: actions/download-artifact@v8
         with:
           name: tools
           path: tools
       - name: Make the tools runnable
         run: chmod +x tools/skyward tools/skyward-pack
+
       - name: Prepare base recovery (m2392 use local release image)
         id: stock
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           mkdir -p stock
           if [[ "${{ matrix.device }}" == "m2392" ]]; then
@@ -127,6 +135,7 @@ jobs:
           else
             tools/skyward-pack stock --config "devices/${{ matrix.device }}.toml" >> "$GITHUB_OUTPUT"
           fi
+
       - name: Take stock image from OTA (skip for m2392)
         if: matrix.device != 'm2392'
         id: cache
