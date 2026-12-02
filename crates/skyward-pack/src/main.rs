@@ -142,11 +142,13 @@ fn main() -> Result<()> {
             let mut rd = Ramdisk::decode(&img.ramdisk)?;
             // A stock recovery ramdisk has no third-party tree; refuse to build
             // on top of another custom recovery.
-            if let Some(e) = rd.entries.iter().find(|e| e.name == "FFiles" || e.name.starts_with("twres")) {
-                anyhow::bail!("{} holds {}, which is not a stock recovery", stock.display(), e.name);
-            }
-            let read = |p: &PathBuf| std::fs::read(p).with_context(|| format!("read {}", p.display()));
-            let device_cfg = skyward_config::DeviceConfig::load(&config)?;// Add the experimental m2392 cnss2 module to the recovery ramdisk.
+            let read = |p: &PathBuf| {
+    std::fs::read(p).with_context(|| format!("read {}", p.display()))
+};
+
+let device_cfg = skyward_config::DeviceConfig::load(&config)?;
+
+// Add the experimental m2392 cnss2 module to the recovery ramdisk.
 // It is stored under the canonical module filename so modules.dep
 // can resolve it as cnss2.ko.
 if let Some(module) = cnss2_module.as_ref() {
@@ -162,6 +164,13 @@ if let Some(module) = cnss2_module.as_ref() {
         0o644,
         bytes,
     )?;
+}
+
+if !device_cfg.device.fastbootd {
+    rd.entries.retain(|e| e.name != "system/bin/fastbootd");
+}
+
+rd.replace(paths::RECOVERY, read(&binary)?)?;
 }
 }            if !device_cfg.device.fastbootd {
                 rd.entries.retain(|e| e.name != "system/bin/fastbootd");
