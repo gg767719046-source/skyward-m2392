@@ -11,6 +11,9 @@ pub mod modprobe;
 /// system_dlkm, which it also keeps in one folder.
 pub fn source_dir(source: &str) -> Result<PathBuf> {
     Ok(PathBuf::from(match source {
+        // Modules packaged inside the recovery ramdisk.
+        // This directory has priority over stock module partitions.
+        "recovery" => "/skyward/modules",
         "vendor_boot" => "/lib/modules",
         "vendor_dlkm" => "/vendor_dlkm/lib/modules",
         "vendor" => "/vendor/lib/modules",
