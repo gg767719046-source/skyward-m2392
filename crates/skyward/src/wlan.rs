@@ -43,7 +43,7 @@ const WIFI: u32 = 1010;
 const INTERFACE_WAIT: Duration = Duration::from_secs(30);
 
 /// How long the supplicant may take to open its control socket.
-const SOCKET_WAIT: Duration = Duration::from_secs(10);
+const SOCKET_WAIT: Duration = Duration::from_secs(0);
 
 /// How long the supplicant gets to end once asked to.
 const END_WAIT: Duration = Duration::from_secs(3);
