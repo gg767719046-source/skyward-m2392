@@ -168,6 +168,12 @@ if !device_cfg.device.fastbootd {
     rd.entries.retain(|e| e.name != "system/bin/fastbootd");
 }
 
+rd.replace(paths::RECOVERY, read(&binary)?)?;}
+
+if !device_cfg.device.fastbootd {
+    rd.entries.retain(|e| e.name != "system/bin/fastbootd");
+}
+
 rd.replace(paths::RECOVERY, read(&binary)?)?;
             if !device_cfg.device.fastbootd {
                 rd.entries.retain(|e| e.name != "system/bin/fastbootd");
