@@ -24,14 +24,22 @@ sources = ["vendor_boot", "vendor_dlkm", "vendor"]
 # vendor_boot omits it (already-loaded returns EEXIST and succeeds).
 load = ["goodix_ts"]
 
+[touch]
+# Disable raw touch report, recovery has no touch report service
+writes = [{ path = "/sys/class/touch/touch_dev/enable_touch_raw", value = "0" }]
+
 # Mount modem_a/b at /vendor/firmware_mnt and bind-mount at /firmware so
 # drivers and secure-world apps find their firmware images.
 [firmware]
 partition = "modem"
-
 # Persist holds time offsets, secnvm, calibration, and Goodix data.
+
 [partitions]
 mounted = ["persist"]
+
+# Inject missing libraries for logd, stock recovery lacks these dependencies
+[logd]
+libraries = ["/mnt/system/system/lib64/libsysutils.so", "/mnt/system/system/lib64/libcap.so"]
 
 # Let the CPUs use their normal governor while recovery is running.
 [[service]]
@@ -82,11 +90,6 @@ firmware = [
     { name = "wlan/qca_cld/kiwi_v2/WCNSS_qcom_cfg.ini", path = "/vendor/etc/wifi/kiwi_v2/WCNSS_qcom_cfg.ini" },
     { name = "wlan/qca_cld/kiwi_v2/wlan_mac.bin", path = "/mnt/vendor/persist/kiwi_v2/wlan_mac.bin", optional = true },
 ]
-interface = "wlan0"
-supplicant = "/vendor/bin/hw/wpa_supplicant"
-libraries = ["/vendor/lib64", "/system/lib64"]
-service = "android.hardware.wifi.supplicant.ISupplicant/default"
-probe = "http://connect.rom.miui.com/generate_204"
 
 # PM8550B qcom-hv-haptics with preloaded effect_0 (8 samples, 5000 mV,
 # linear magnitude scaling) and whole-Hz lra_frequency_hz (~179 Hz).
@@ -101,7 +104,6 @@ data_skipped = ["vendor/tzstorage", "vendor/qtee", "vendor/goodix"]
 
 [wipe]
 logs = [
-    "/data/miuilog",
     "/data/vendor/log",
     "/data/vendor/ramdump",
     "/data/vendor/pddump",
