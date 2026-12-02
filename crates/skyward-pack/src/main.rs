@@ -66,6 +66,9 @@ enum Cmd {
         /// The device configuration, devices/<codename>.toml.
         #[arg(long)]
         config: PathBuf,
+        /// Experimental m2392 cnss2 kernel module.
+        #[arg(long)]
+        cnss2_module: Option<PathBuf>,
         /// The UI typeface.
         #[arg(long)]
         font: PathBuf,
@@ -132,7 +135,8 @@ fn main() -> Result<()> {
             img.kernel = BootImage::read(&kernel)?.kernel;
             write(&out, &img, &img.to_bytes()?)
         }
-        Cmd::Recovery { stock, native_build_version, active_android_runtime, binary, system_init, config, font, mono, mono_license, out } => {
+        Cmd::Recovery {stock,native_build_version,active_android_runtime,binary,system_init,config,cnss2_module,font,mono,mono_license,out,
+} => {
             let size = partition_size(&stock)?;
             let mut img = BootImage::read(&stock)?;
             let mut rd = Ramdisk::decode(&img.ramdisk)?;
@@ -142,8 +146,24 @@ fn main() -> Result<()> {
                 anyhow::bail!("{} holds {}, which is not a stock recovery", stock.display(), e.name);
             }
             let read = |p: &PathBuf| std::fs::read(p).with_context(|| format!("read {}", p.display()));
-            let device_cfg = skyward_config::DeviceConfig::load(&config)?;
-            if !device_cfg.device.fastbootd {
+            let device_cfg = skyward_config::DeviceConfig::load(&config)?;// Add the experimental m2392 cnss2 module to the recovery ramdisk.
+// It is stored under the canonical module filename so modules.dep
+// can resolve it as cnss2.ko.
+if let Some(module) = cnss2_module.as_ref() {
+    ensure!(
+        device_cfg.device.codename == "m2392",
+        "--cnss2-module is only supported for m2392"
+    );
+
+    let bytes = read(module)?;
+
+    rd.add(
+        "skyward/modules/cnss2.ko",
+        0o644,
+        bytes,
+    )?;
+}
+}            if !device_cfg.device.fastbootd {
                 rd.entries.retain(|e| e.name != "system/bin/fastbootd");
             }
             rd.replace(paths::RECOVERY, read(&binary)?)?;
