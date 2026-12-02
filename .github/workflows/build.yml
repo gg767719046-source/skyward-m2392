@@ -162,16 +162,35 @@ jobs:
           STOCK: ${{ steps.stock.outputs.version }}
         run: |
           if [ "$GITHUB_REF_TYPE" = tag ]; then version="$GITHUB_REF_NAME"; else version="${GITHUB_SHA::7}"; fi
+
           name="skyward-$version-$DEVICE-$STOCK"
+
           mkdir out
+
           if [[ "$DEVICE" == "m2392" ]]; then
             BASE_IMG="stock/Flyme12.5.1.0A-recovery.img"
           else
             BASE_IMG="stock/recovery.img"
           fi
-          tools/skyward-pack recovery --stock "$BASE_IMG" --binary tools/skyward --system-init tools/system-init \
-            --config "devices/$DEVICE.toml" --font resources/fonts/MiSansVF.ttf --mono resources/fonts/KirkMono-Regular.ttf \
-            --mono-license resources/fonts/KirkMono-OFL.txt --out "out/$name.img"
+
+          MODULE_ARGS=()
+
+          if [[ "$DEVICE" == "m2392" ]]; then
+            test -s resources/modules/cnss2_m2392.ko
+            MODULE_ARGS+=(--cnss2-module resources/modules/cnss2_m2392.ko)
+          fi
+
+          tools/skyward-pack recovery \
+            --stock "$BASE_IMG" \
+            --binary tools/skyward \
+            --system-init tools/system-init \
+            --config "devices/$DEVICE.toml" \
+            --font resources/fonts/MiSansVF.ttf \
+            --mono resources/fonts/KirkMono-Regular.ttf \
+            --mono-license resources/fonts/KirkMono-OFL.txt \
+            "${MODULE_ARGS[@]}" \
+            --out "out/$name.img"
+
           echo "name=$name" >> "$GITHUB_OUTPUT"
       - name: Zip the image
         working-directory: out
