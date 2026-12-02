@@ -84,6 +84,7 @@ groups = ["root", "system"]
 # mounted at /mnt/vendor/persist, and kiwi_v2/wlan_mac.bin is optional (absent
 # on stock devices).
 [wlan]
+interface = "wlan0"
 modules = ["qca_cld3_kiwi_v2"]
 writes = [{ path = "/sys/kernel/cnss/fs_ready", value = "1" }]
 firmware = [
