@@ -24,22 +24,14 @@ sources = ["vendor_boot", "vendor_dlkm", "vendor"]
 # vendor_boot omits it (already-loaded returns EEXIST and succeeds).
 load = ["goodix_ts"]
 
-[touch]
-# Disable raw touch report, recovery has no touch report service
-writes = [{ path = "/sys/class/touch/touch_dev/enable_touch_raw", value = "0" }]
-
 # Mount modem_a/b at /vendor/firmware_mnt and bind-mount at /firmware so
 # drivers and secure-world apps find their firmware images.
 [firmware]
 partition = "modem"
-# Persist holds time offsets, secnvm, calibration, and Goodix data.
 
+# Persist holds time offsets, secnvm, calibration, and Goodix data.
 [partitions]
 mounted = ["persist"]
-
-# Inject missing libraries for logd, stock recovery lacks these dependencies
-[logd]
-libraries = ["/mnt/system/system/lib64/libsysutils.so", "/mnt/system/system/lib64/libcap.so"]
 
 # Let the CPUs use their normal governor while recovery is running.
 [[service]]
@@ -109,6 +101,7 @@ data_skipped = ["vendor/tzstorage", "vendor/qtee", "vendor/goodix"]
 
 [wipe]
 logs = [
+    "/data/miuilog",
     "/data/vendor/log",
     "/data/vendor/ramdump",
     "/data/vendor/pddump",
