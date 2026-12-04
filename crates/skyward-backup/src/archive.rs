@@ -277,6 +277,8 @@ impl Read for Feed<'_> {
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Unpacked {
     pub unmade: Vec<PathBuf>,
+    /// Entries which could not be restored because the destination filesystem rejected them.
+    pub failed: Vec<PathBuf>,
 }
 
 /// What an entry's extended header held.
@@ -308,6 +310,7 @@ pub fn unpack(
     let mut folders: Vec<(PathBuf, (i64, u32))> = Vec::new();
     let mut unpacked = Unpacked::default();
     let mut done = 0u64;
+
     for entry in archive.entries().context("read the archive")? {
         if cancel.load(Ordering::Relaxed) {
             return Err(Cancelled.into());
@@ -315,52 +318,116 @@ pub fn unpack(
         let mut entry = entry.context("read the archive")?;
         let rel = entry.path().context("read the archive")?.into_owned();
         ensure!(rel.components().all(|c| matches!(c, Component::Normal(_))), "the archive names {} outside its folder", rel.display());
-        if skipped.leaves(&rel) || unpacked.unmade.iter().any(|u| rel.starts_with(u)) {
+        if skipped.leaves(&rel)
+            || unpacked.unmade.iter().any(|u| rel.starts_with(u))
+            || unpacked.failed.iter().any(|u| rel == *u || rel.starts_with(u))
+        {
             continue;
         }
+
+        // Errors while interpreting the archive itself remain fatal. Only
+        // failures while changing the destination filesystem are skippable.
         let records = records(&mut entry).with_context(|| format!("read what the archive holds of {}", rel.display()))?;
         let header = entry.header().clone();
         let path = root.join(&rel);
         let mtime = records.mtime.unwrap_or((header.mtime()? as i64, 0));
-        let made = (|| -> Result<bool> {
-            match header.entry_type() {
+        let kind = header.entry_type();
+        let link_target = match kind {
+            EntryType::Symlink | EntryType::Link => Some(
+                entry.link_name()
+                    .context("read the archive link target")?
+                    .context("the archive link has no target")?
+                    .into_owned()
+            ),
+            _ => None,
+        };
+        let device_mode = match kind {
+            EntryType::Char | EntryType::Block | EntryType::Fifo => {
+                let mode = (header.mode()? & 0o7777) as libc::mode_t;
+                let device = if kind == EntryType::Fifo {
+                    None
+                } else {
+                    Some(libc::makedev(
+                        header.device_major()?.unwrap_or(0) as _,
+                        header.device_minor()?.unwrap_or(0) as _,
+                    ))
+                };
+                Some((mode, device))
+            }
+            EntryType::Directory | EntryType::Regular | EntryType::Symlink | EntryType::Link => None,
+            other => bail!("the archive holds a {other:?} there"),
+        };
+
+        let made: Result<bool> = (|| {
+            match kind {
                 EntryType::Directory => {
-                    match fs::symlink_metadata(&path) {
-                        Ok(there) if there.is_dir() => {}
-                        Ok(_) => remove(&path)?,
-                        Err(e) if e.kind() == ErrorKind::NotFound => {}
-                        Err(e) => return Err(e).context("look at it"),
-                    }
-                    if !path.exists() {
-                        if records.key_root {
-                            return Ok(false);
+                    let result = (|| -> Result<()> {
+                        match fs::symlink_metadata(&path) {
+                            Ok(there) if there.is_dir() => {}
+                            Ok(_) => remove(&path)?,
+                            Err(e) if e.kind() == ErrorKind::NotFound => {}
+                            Err(e) => return Err(e).context("look at it"),
                         }
-                        fs::create_dir(&path).context("make it")?;
-                    }
-                    give(&path, &header, &records, false)?;
-                    folders.push((rel.clone(), mtime));
+                        if !path.exists() {
+                            if records.key_root {
+                                return Ok(());
+                            }
+                            fs::create_dir(&path).context("make it")?;
+                        }
+                        give(&path, &header, &records, false)?;
+                        folders.push((rel.clone(), mtime));
+                        Ok(())
+                    })();
+                    result.map(|_| !records.key_root || path.exists())
                 }
                 EntryType::Regular => {
                     let name = path.file_name().context("it has no name")?.to_string_lossy().into_owned();
                     let temp = path.with_file_name(format!(".{name}.skyward-restore"));
-                    // One a restore that stopped left behind goes first.
-                    remove_any(&temp)?;
-                    let mut file = OpenOptions::new().write(true).create_new(true).mode(0o600).open(&temp).context("make it")?;
+                    let mut file = match (|| -> Result<File> {
+                        remove_any(&temp)?;
+                        OpenOptions::new().write(true).create_new(true).mode(0o600).open(&temp).context("make it")
+                    })() {
+                        Ok(file) => Some(file),
+                        Err(e) => {
+                            // The archive entry still has to be consumed before
+                            // the next entry can be read.
+                            drain_entry(&mut entry, cancel)?;
+                            let _ = fs::remove_file(&temp);
+                            return Err(e);
+                        }
+                    };
+
+                    let mut write_error = None;
                     let mut buf = vec![0u8; 1 << 20];
                     loop {
                         if cancel.load(Ordering::Relaxed) {
                             drop(file);
-                            fs::remove_file(&temp).context("take away the part written")?;
+                            let _ = fs::remove_file(&temp);
                             return Err(Cancelled.into());
                         }
                         let n = entry.read(&mut buf).context("read it from the archive")?;
                         if n == 0 {
                             break;
                         }
-                        file.write_all(&buf[..n]).context("write it")?;
-                        done += n as u64;
-                        progress(done);
+                        if write_error.is_none() {
+                            if let Some(out) = file.as_mut() {
+                                if let Err(e) = out.write_all(&buf[..n]) {
+                                    write_error = Some(anyhow::Error::from(e).context("write it"));
+                                    file = None;
+                                }
+                            }
+                        }
+                        if write_error.is_none() {
+                            done += n as u64;
+                            progress(done);
+                        }
                     }
+
+                    if let Some(e) = write_error {
+                        let _ = fs::remove_file(&temp);
+                        return Err(e);
+                    }
+                    let mut file = file.context("the temporary file was not open")?;
                     file.sync_all().context("write it")?;
                     drop(file);
                     give(&temp, &header, &records, false)?;
@@ -371,28 +438,25 @@ pub fn unpack(
                     fs::rename(&temp, &path).context("put it in place")?;
                 }
                 EntryType::Symlink => {
-                    let target = entry.link_name().context("read where it points")?.context("it points nowhere")?.into_owned();
+                    let target = link_target.as_ref().expect("link target was read");
                     remove_any(&path)?;
-                    std::os::unix::fs::symlink(&target, &path).context("make it")?;
+                    std::os::unix::fs::symlink(target, &path).context("make it")?;
                     give(&path, &header, &records, true)?;
                     times(&path, mtime)?;
                 }
                 EntryType::Link => {
-                    let first = entry.link_name().context("read what it is another name of")?.context("it names no file")?.into_owned();
+                    let first = link_target.as_ref().expect("link target was read");
                     remove_any(&path)?;
                     fs::hard_link(root.join(first), &path).context("make it")?;
                 }
                 EntryType::Char | EntryType::Block | EntryType::Fifo => {
+                    let (mode, device) = device_mode.expect("device metadata was read");
                     remove_any(&path)?;
                     let c = cstr(&path)?;
-                    let mode = (header.mode()? & 0o7777) as libc::mode_t;
-                    let made = match header.entry_type() {
+                    let made = match kind {
                         EntryType::Fifo => unsafe { libc::mkfifo(c.as_ptr(), mode) },
-                        kind => {
-                            let kind = if kind == EntryType::Char { libc::S_IFCHR } else { libc::S_IFBLK };
-                            let dev = libc::makedev(header.device_major()?.unwrap_or(0) as _, header.device_minor()?.unwrap_or(0) as _);
-                            unsafe { libc::mknod(c.as_ptr(), kind | mode, dev) }
-                        }
+                        EntryType::Char => unsafe { libc::mknod(c.as_ptr(), libc::S_IFCHR | mode, device.unwrap()) },
+                        _ => unsafe { libc::mknod(c.as_ptr(), libc::S_IFBLK | mode, device.unwrap()) },
                     };
                     if made != 0 {
                         return Err(io::Error::last_os_error()).context("make it");
@@ -403,40 +467,78 @@ pub fn unpack(
                 other => bail!("the archive holds a {other:?} there"),
             }
             Ok(true)
-        })()
-        .with_context(|| format!("restore {}", path.display()))?;
-        if !made {
-            unpacked.unmade.push(rel);
-            continue;
+        })();
+
+        match made {
+            Ok(true) => {
+                held.insert(rel);
+            }
+            Ok(false) => {
+                unpacked.unmade.push(rel);
+            }
+            Err(e) if e.is::<Cancelled>() => return Err(e),
+            Err(e) => {
+                // An unreadable archive payload is not a recoverable target
+                // filesystem error. The regular-file branch drains after a
+                // destination write/setup failure; read failures carry this
+                // context and must abort rather than desynchronise the tar.
+                if format!("{e:#}").contains("read it from the archive") {
+                    return Err(e).with_context(|| format!("restore {}", path.display()));
+                }
+                let _ = fs::remove_file(path.with_file_name(format!(
+                    ".{}.skyward-restore",
+                    path.file_name().unwrap_or_default().to_string_lossy()
+                )));
+                unpacked.failed.push(rel);
+                let _ = e; // surfaced in the final partial-restore report by path
+            }
         }
-        held.insert(rel);
     }
+
     if others == Others::Removed {
         let dev = fs::symlink_metadata(root).with_context(|| format!("look at {}", root.display()))?.dev();
-        sweep(root, Path::new(""), dev, &held, skipped, key(root)?.as_deref())?;
+        sweep(root, Path::new(""), dev, &held, skipped, &unpacked.failed, key(root)?.as_deref())?;
     }
+
     // A folder's time goes last, its contents having changed it, the
-    // deepest first.
+    // deepest first. A metadata failure is partial, not a reason to abandon
+    // the files which have already been restored.
     for (rel, mtime) in folders.iter().rev() {
-        times(&root.join(rel), *mtime)?;
+        if times(&root.join(rel), *mtime).is_err() {
+            unpacked.failed.push(rel.clone());
+        }
     }
     Ok(unpacked)
+}
+
+/// Consume the rest of a tar entry after a destination-side failure. A read
+/// error or cancellation still aborts the restore.
+fn drain_entry(entry: &mut tar::Entry<impl Read>, cancel: &AtomicBool) -> Result<()> {
+    let mut buf = [0u8; 64 * 1024];
+    loop {
+        if cancel.load(Ordering::Relaxed) {
+            return Err(Cancelled.into());
+        }
+        if entry.read(&mut buf).context("read it from the archive")? == 0 {
+            return Ok(());
+        }
+    }
 }
 
 /// Take away what the folder at `rel` in `root` holds that `held` does
 /// not: all but what is `skipped`, what another filesystem mounted inside
 /// holds, and the folders a key of their own begins in, which the system
 /// made; `above` is the key the folder's own entries are encrypted with.
-fn sweep(root: &Path, rel: &Path, dev: u64, held: &HashSet<PathBuf>, skipped: &Skipped, above: Option<&[u8]>) -> Result<()> {
+fn sweep(root: &Path, rel: &Path, dev: u64, held: &HashSet<PathBuf>, skipped: &Skipped, protected: &[PathBuf], above: Option<&[u8]>) -> Result<()> {
     for (name, path, meta) in children(&root.join(rel))? {
         let rel = rel.join(&name);
-        if skipped.leaves(&rel) || (meta.is_dir() && meta.dev() != dev) {
+        if skipped.leaves(&rel) || protected.iter().any(|p| rel == *p || rel.starts_with(p)) || (meta.is_dir() && meta.dev() != dev) {
             continue;
         }
         let own = if meta.is_dir() { key(&path)? } else { None };
         if held.contains(&rel) {
             if meta.is_dir() {
-                sweep(root, &rel, dev, held, skipped, own.as_deref())?;
+                sweep(root, &rel, dev, held, skipped, protected, own.as_deref())?;
             }
         } else if !(meta.is_dir() && own.as_deref() != above) {
             remove(&path)?;
