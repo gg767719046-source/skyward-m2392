@@ -215,9 +215,8 @@ pub enum Event {
 pub enum End {
     /// A backup made, in this folder.
     Saved(PathBuf),
-    /// A backup restored, but for the folders a key of their own began in
-    /// that are gone, which only the system makes, with what the backup
-    /// held in them: those of users the phone has not got.
+    /// A backup restored, but for paths which could not be restored, and
+    /// folders a key of their own began in which only the system makes.
     Restored { unmade: Vec<PathBuf> },
     /// Stopped as asked, with nothing of the backup left, or nothing of
     /// the restore written.
@@ -698,7 +697,9 @@ fn restore_data(
     if afresh && format == FORMAT_WITHOUT_STORAGE {
         empty_apps_folders(&data.join(STORAGE))?;
     }
-    Ok(unpacked.unmade.iter().map(|u| data.join(u)).collect())
+    let mut left: Vec<PathBuf> = unpacked.unmade.iter().map(|u| data.join(u)).collect();
+    left.extend(unpacked.failed.iter().map(|u| data.join(u)));
+    Ok(left)
 }
 
 /// Put the users' own files the backup read from `from` holds back into
@@ -707,7 +708,9 @@ fn restore_data(
 /// users gone, which are not made.
 fn restore_storage(from: impl Read, storage: &Path, cancel: &AtomicBool, progress: &mut dyn FnMut(u64)) -> Result<Vec<PathBuf>> {
     let unpacked = archive::unpack(from, storage, &storage_skipped(), Others::Kept, cancel, progress)?;
-    Ok(unpacked.unmade.iter().map(|u| storage.join(u)).collect())
+    let mut left: Vec<PathBuf> = unpacked.unmade.iter().map(|u| storage.join(u)).collect();
+    left.extend(unpacked.failed.iter().map(|u| storage.join(u)));
+    Ok(left)
 }
 
 /// Take away what the apps keep in each user's internal storage under
