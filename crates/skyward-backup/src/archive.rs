@@ -378,7 +378,10 @@ pub fn unpack(
                         folders.push((rel.clone(), mtime));
                         Ok(())
                     })();
-                    result.map(|_| !records.key_root || path.exists())
+                    result?;
+                    if records.key_root && !path.exists() {
+                        return Ok(false);
+                    }
                 }
                 EntryType::Regular => {
                     let name = path.file_name().context("it has no name")?.to_string_lossy().into_owned();
