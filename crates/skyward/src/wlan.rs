@@ -56,7 +56,7 @@ const POLL: Duration = Duration::from_secs(5);
 const TRAFFIC: Duration = Duration::from_secs(1);
 
 /// How long after the network gave no address it is asked again.
-const RETRY: Duration = Duration::from_secs(1);
+const RETRY: Duration = Duration::from_secs(10);
 
 /// What the screen asks of the WLAN.
 pub enum Command {
