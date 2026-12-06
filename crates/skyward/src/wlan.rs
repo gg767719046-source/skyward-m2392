@@ -40,10 +40,10 @@ const WIFI: u32 = 1010;
 
 /// How long the driver may take to make its interface, the chip's firmware
 /// loading meanwhile.
-const INTERFACE_WAIT: Duration = Duration::from_secs(30);
+const INTERFACE_WAIT: Duration = Duration::from_secs(20);
 
 /// How long the supplicant may take to open its control socket.
-const SOCKET_WAIT: Duration = Duration::from_secs(5);
+const SOCKET_WAIT: Duration = Duration::from_secs(10);
 
 /// How long the supplicant gets to end once asked to.
 const END_WAIT: Duration = Duration::from_secs(3);
