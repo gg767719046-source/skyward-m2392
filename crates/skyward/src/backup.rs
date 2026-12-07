@@ -859,7 +859,7 @@ mod tests {
         put(&was.join("misc/vold/user_keys/de/0/encrypted_key"), b"wrapped then");
         for user in ["0", "10"] {
             put(&was.join("system/users").join(format!("{user}.xml")), b"a user then");
-            put(&was.join("system/users").join(format!("{user}.xml.reservecopy"), b"a copy of it");
+            put(&was.join("system/users").join(format!("{user}.xml.reservecopy")), b"a copy of it");
             put(&was.join("system/users").join(user).join("settings_secure.xml"), b"settings then");
             put(&was.join("misc/user").join(user).join("cacerts-added/1.0"), b"a certificate");
             put(&was.join("misc/profiles/cur").join(user).join("com.example/primary.prof"), b"a profile");
